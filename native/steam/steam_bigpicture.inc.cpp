@@ -203,7 +203,7 @@ bp::Cover CoverFor(Shell& shell, const Game& game) {
   const auto& info = Info(shell, game);
   bp::Cover cover;
   cover.app = game.app;
-  cover.name = game.name;
+  cover.name = game.family_shared ? game.name + " [FAMILY]" : game.name;
   cover.art = shell.covers.Get(game.app);
   cover.installed = info.installed;
   cover.offline = info.installed && info.offline;
@@ -1133,6 +1133,7 @@ bp::GameView GameViewFor(Shell& shell, const Game& game, std::vector<Action>* ac
   bp::GameView view;
   view.frame = FrameFor(shell, bp::kLibrary);
   view.cover = CoverFor(shell, game);
+  if (game.family_shared) view.status_chip = "FAMILY SHARED";
   const auto& info = Info(shell, game);
   const std::string root = GameRoot(game.app);
   orbisdesk::InstalledRecord record;

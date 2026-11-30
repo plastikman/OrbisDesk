@@ -43,7 +43,7 @@ GBE={'emu-win-release-vs22.7z':'300186c34f49a9ea75b33ce2af299267cc1dad0225cf45e8
 BUILD='SH1'
 BACKEND=['proto_wire','auth_messages','cm_messages','json','token_claims','http_client','ws_client','native_network',
          'cm_client','app_info_http','binary_kv','vdf','app_info','content_language','cdn_client','depot_manifest',
-         'depot_chunk','gzip','game_path','auth_client','password_crypto','library_client']
+         'depot_chunk','gzip','game_path','auth_client','password_crypto','library_client','family_groups']
 EXPORTS=['pw_hw_steam_open','pw_hw_steam_draw','pw_hw_steam_pad','pw_hw_steam_active']
 # what the object may need that Wine's ELF doesn't have yet: the S2 imports the standalone title proved
 # on the console (docs/STEAM_S2.md), and OrbisDesk's optional ROOT accessor (weak)

@@ -50,6 +50,7 @@
 #include "steam/backend/app_info.h"
 #include "steam/backend/auth_client.h"
 #include "steam/backend/cm_client.h"
+#include "steam/backend/family_groups.h"
 #include "steam/backend/http_client.h"
 #include "steam/backend/library_client.h"
 #include "steam/backend/native_network.h"
@@ -62,6 +63,7 @@
 #include "steam_storage.h"
 #include "steam_nonsteam.h"
 #include "steam_bp.h"
+#include "steam_family_library.h"
 #include "steam_covers.h"
 #include "steam_draw.h"
 #include "steam_ui.h"
@@ -414,6 +416,7 @@ struct Game {
   std::string name;
   steam::AppInfo info;
   std::uint64_t windows_bytes = 0;  // the Windows depots with a public manifest, before selection
+  bool family_shared = false;
   bool non_steam = false;            // added from the console (steam_nonsteam.h): `ns` holds it
   orbisdesk::NonSteamGame ns;
 };
@@ -489,12 +492,16 @@ Library BuildLibrary(const LibraryCache& raw, bool write) {
   std::map<std::uint32_t, steam::AppInfo> infos;
   for (const auto& [app, buffer] : raw.buffers)
     if (auto parsed = steam::ParseAppInfo(app, buffer)) infos.emplace(app, std::move(*parsed));
-  const auto& apps = raw.apps;
+  std::vector<std::uint32_t> apps = raw.apps;
+  apps.insert(apps.end(), raw.family_apps.begin(), raw.family_apps.end());
+  std::sort(apps.begin(), apps.end());
+  apps.erase(std::unique(apps.begin(), apps.end()), apps.end());
   library.described = infos.size();
   std::string text = "# app\twindows_depots\twindows_bytes\tname\n";
   for (const auto app : apps) {
     Game game;
     game.app = app;
+    game.family_shared = std::binary_search(raw.family_apps.begin(), raw.family_apps.end(), app);
     std::size_t depots = 0;
     const auto found = infos.find(app);
     if (found != infos.end()) {
@@ -543,12 +550,48 @@ Library LoadLibrary(Context& context, const playden::StoredSession& session, con
 
   for (const auto& game : owned.games)
     if (const auto app = game.id.steam_app()) raw->apps.push_back(*app);
+  std::optional<steam::FamilyProbe> family_probe;
+  if (licenses.ok() && !licenses.shared_apps.empty()) {
+    const steam::FamilyPerform perform = [&](const steam::HttpRequest& request, const std::atomic<bool>& stop) {
+      return context.http->Perform(request, stop);
+    };
+    const steam::FamilyLog quiet_log = [](const std::string&) {};
+    family_probe = steam::ProbeFamily(session, perform, quiet_log, cancel);
+    if (family_probe->library) {
+      const auto owned_apps = orbisdesk::PersonallyOwnedApps(licenses.owned_apps, licenses.shared_apps, raw->apps);
+      std::size_t license_matches = 0, already_owned = 0, excluded = 0, non_game = 0;
+      for (const auto& app : family_probe->library->apps) {
+        license_matches += licenses.shared_apps.count(app.appid) != 0;
+        already_owned += owned_apps.count(app.appid) != 0;
+        excluded += app.exclude_reason != 0;
+        non_game += app.app_type != playden::steam::kFamilyAppTypeGame &&
+                    app.app_type != playden::steam::kFamilyAppTypeDemo;
+      }
+      const auto family_apps = orbisdesk::FamilyGameApps(licenses.shared_apps, owned_apps, &*family_probe->library);
+      raw->family_apps.assign(family_apps.begin(), family_apps.end());
+      note("PWSTEAM family filter license_matches=%zu already_owned=%zu excluded=%zu non_game=%zu",
+           license_matches, already_owned, excluded, non_game);
+    }
+    const char* family_status = family_probe->outcome == steam::FamilyProbe::Outcome::kGroup
+                                    ? (family_probe->library ? "ok" : "failed")
+                                : family_probe->outcome == steam::FamilyProbe::Outcome::kNoGroup ? "no_group"
+                                : family_probe->outcome == steam::FamilyProbe::Outcome::kCanceled ? "canceled"
+                                                                                                  : "failed";
+    note("PWSTEAM family status=%s listed=%zu entitled=%zu", family_status,
+         family_probe->library ? family_probe->library->apps.size() : 0, raw->family_apps.size());
+  }
+  std::vector<std::uint32_t> pics_apps = raw->apps;
+  pics_apps.insert(pics_apps.end(), raw->family_apps.begin(), raw->family_apps.end());
+  std::sort(pics_apps.begin(), pics_apps.end());
+  pics_apps.erase(std::unique(pics_apps.begin(), pics_apps.end()), pics_apps.end());
   std::size_t unanswered = 0, failed = 0;
-  raw->buffers = FetchBuffers(context, session, raw->apps, &unanswered, cancel, &failed);
+  raw->buffers = FetchBuffers(context, session, pics_apps, &unanswered, cancel, &failed);
   library = BuildLibrary(*raw, !cancel);
   note("PWSTEAM library pics described=%zu unanswered=%zu windows=%zu", library.described, unanswered,
        library.games.size());
-  *complete = licenses.ok() && failed == 0 && !cancel;
+  const bool family_complete = !family_probe || family_probe->outcome == steam::FamilyProbe::Outcome::kNoGroup ||
+                               (family_probe->outcome == steam::FamilyProbe::Outcome::kGroup && family_probe->library);
+  *complete = licenses.ok() && failed == 0 && family_complete && !cancel;
   return library;
 }
 
