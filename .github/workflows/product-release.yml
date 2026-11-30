@@ -15,7 +15,7 @@ on:
       hk_irp_trace:
         description: 'Build request-139/APC tracing for Hollow Knight diagnosis'
         type: boolean
-        default: false
+        default: true
   push:
     branches: [main]
 permissions:
