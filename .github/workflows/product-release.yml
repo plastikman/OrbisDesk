@@ -75,6 +75,9 @@ jobs:
       - name: Prepare the product runner (same setup as the prebuilt blocks)
         timeout-minutes: 30
         uses: ./.github/actions/product-runner
+      - name: Use the author's GitHub mirror for the pinned DOSBox Pure commit
+        if: github.ref == 'refs/heads/codex/hk-irp-stage-trace'
+        run: git config --global url."https://github.com/schellingb/dosbox-pure.git".insteadOf https://codeberg.org/schelling/dosbox-pure.git
       - name: Fingerprint product dependency blocks
         id: product-key
         run: python3 tools/ci/product_cache.py keys
