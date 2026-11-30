@@ -60,7 +60,7 @@ void ImportGames(Shell& shell) {
   for (;;) {
     bp::FoundView view; view.subtitle="IMPORT GAME FOLDERS FROM INTERNAL STORAGE OR USB"; view.selected=selected;
     view.empty="PLACE GAME FOLDERS IN /data/orbisdesk/import OR /mnt/usb0/orbisdesk/import";
-    view.note="The selected folder is copied to internal game storage. The source is kept. Saves inside the game folder follow the copy.";
+    view.note="Choose a game and executable, then install to console or launch from its current folder. USB games require the drive to stay connected.";
     for (const auto& g : games) view.rows.push_back({g.name,g.root,"",false,false});
     view.hints={{bp::kNoButton,bp::kUpDown,"CHOOSE"},{bp::kCross,"","IMPORT"},{bp::kCircle,"","BACK"}};
     Present([&](bp::Painter& p){bp::DrawFound(p,view);});
@@ -75,20 +75,39 @@ void ImportGames(Shell& shell) {
     for (;;) {
       bp::FoundView choice; choice.subtitle="CHOOSE THE GAME EXECUTABLE"; choice.selected=exe;
       for(const auto& program:game.programs)choice.rows.push_back({program,"","",false,false});
-      choice.hints={{bp::kNoButton,bp::kUpDown,"CHOOSE"},{bp::kCross,"","COPY GAME"},{bp::kCircle,"","CANCEL"}};
+      choice.hints={{bp::kNoButton,bp::kUpDown,"CHOOSE"},{bp::kCross,"","CONTINUE"},{bp::kCircle,"","CANCEL"}};
       Present([&](bp::Painter& p){bp::DrawFound(p,choice);});
       b=steam_ui_wait(STEAM_UI_UP|STEAM_UI_DOWN|STEAM_UI_CROSS|STEAM_UI_CIRCLE);
       if(b==STEAM_UI_UP&&exe>0)--exe;
       if(b==STEAM_UI_DOWN&&exe+1<static_cast<int>(game.programs.size()))++exe;
       if(b==STEAM_UI_CIRCLE)break;
       if(b!=STEAM_UI_CROSS)continue;
-      const auto base=orbisdesk::Roots().z+"/orbisdesk/local-games";
-      if(mkdir(base.c_str(),0777)&&errno!=EEXIST){StorageMessage("IMPORT\nCOULD NOT CREATE GAME STORAGE.");break;}
-      const auto dest=base+"/"+std::to_string(orbisdesk::NonSteamId(orbisdesk::UnixToWindows(game.root)));
-      Splash("COPYING GAME FILES - PLEASE WAIT");
-      if(!CopyImport(game,dest)){StorageMessage("IMPORT\nCOPY FAILED OR DESTINATION ALREADY EXISTS. SOURCE KEPT. CHECK FREE SPACE AND REMOVE THE INCOMPLETE DESTINATION BEFORE RETRYING.\n"+dest);break;}
-      orbisdesk::Candidate candidate; candidate.name=game.name; candidate.program=orbisdesk::UnixToWindows(dest+"/"+game.programs[exe]); candidate.folder=orbisdesk::WindowsFolder(candidate.program);
-      AddGames(shell,{NewGame(candidate)},std::vector<CoverPick>(1),std::vector<bool>(1,false)); return;
+      int mode=0; bool canceled=false;
+      for (;;) {
+        bp::FoundView action; action.subtitle="HOW DO YOU WANT TO PLAY?"; action.selected=mode;
+        action.rows.push_back({"INSTALL TO CONSOLE","Copy the game into internal managed storage.","",false,false});
+        action.rows.push_back({"LAUNCH FROM HERE","Use the current folder without copying files.","",false,false});
+        action.note="Installing keeps the source folder. Launching from USB requires the drive to remain connected. Both options add the game to the library.";
+        action.hints={{bp::kNoButton,bp::kUpDown,"CHOOSE"},{bp::kCross,"","CONFIRM"},{bp::kCircle,"","BACK"}};
+        Present([&](bp::Painter& p){bp::DrawFound(p,action);});
+        b=steam_ui_wait(STEAM_UI_UP|STEAM_UI_DOWN|STEAM_UI_CROSS|STEAM_UI_CIRCLE);
+        if(b==STEAM_UI_UP)mode=0;
+        if(b==STEAM_UI_DOWN)mode=1;
+        if(b==STEAM_UI_CIRCLE){canceled=true;break;}
+        if(b==STEAM_UI_CROSS)break;
+      }
+      if(canceled)continue;
+      std::string destination=game.root;
+      if(mode==0){
+        const auto base=orbisdesk::Roots().z+"/orbisdesk/local-games";
+        if(mkdir(base.c_str(),0777)&&errno!=EEXIST){StorageMessage("IMPORT\nCOULD NOT CREATE GAME STORAGE.");break;}
+        destination=base+"/"+std::to_string(orbisdesk::NonSteamId(orbisdesk::UnixToWindows(game.root)));
+        Splash("COPYING GAME FILES - PLEASE WAIT");
+        if(!CopyImport(game,destination)){StorageMessage("IMPORT\nCOPY FAILED OR DESTINATION ALREADY EXISTS. SOURCE KEPT. CHECK FREE SPACE AND REMOVE THE INCOMPLETE DESTINATION BEFORE RETRYING.\n"+destination);break;}
+      }
+      orbisdesk::Candidate candidate; candidate.name=game.name; candidate.program=orbisdesk::UnixToWindows(destination+"/"+game.programs[exe]); candidate.folder=orbisdesk::WindowsFolder(candidate.program);
+      if(AddGames(shell,{NewGame(candidate)},std::vector<CoverPick>(1),std::vector<bool>(1,false)))return;
+      break;
     }
   }
 }
