@@ -7,6 +7,7 @@ from wine_fonts import stage_fonts
 from orbis_package import package_app
 from orbis_self import set_exec_type
 from project_brand import normalize_marker
+from hk_irp_trace import instrument_thread_registry_source
 # W217: the eboot is linked here and made ET_SCE_EXEC, which the kernel loads at its link
 # address (B006 stage b, B007), so 0x400000 stays free for fixed-base PE32 images such as
 # gta-vc.exe (docs/investigacion-gta-vc-base-0x400000.md).
@@ -20,6 +21,8 @@ parser.add_argument('--reuse-built-host-tree',action='store_true',
                     help='read-only worktree builds: require host targets already up to date instead of rebuilding them')
 parser.add_argument('--performance-diagnostics',action='store_true',
                     help='enable bounded native performance summaries even when trace.txt is off')
+parser.add_argument('--hk-irp-trace',action='store_true',
+                    help='instrument OrbisDesk request-139 APC/thread signaling for Hollow Knight stall diagnosis')
 parser.add_argument('--allow-build-paths',action='store_true',
                     help='development builds only: ship even if binaries still hold the build PC\'s paths (recorded in the manifest)')
 parser.add_argument('--mangohud',choices=('enabled','disabled'),default='enabled',
@@ -74,6 +77,8 @@ run([*flags,'-c',ROOT/'platform/ps4/pw_wine_fs.c','-o',fs_override])
 signals_override=work/'pw_wine_signals.o'
 run([*flags,'-c',ROOT/'platform/ps4/pw_wine_signals.c','-o',signals_override])
 delete_server=json.loads((ROOT/'build/delete-server-ps4/report.json').read_text())
+if bool(delete_server.get('hk_irp_trace',False))!=args.hk_irp_trace:
+    raise SystemExit('Server object diagnostic trace mode does not match --hk-irp-trace')
 if sha(ROOT/delete_server['object'])!=delete_server['object_sha256']:
     raise SystemExit('Delete-server audit object differs from its build report')
 directory_build=json.loads((ROOT/'build/directory-ps4/report.json').read_text())
@@ -183,7 +188,12 @@ sockopt=work/'pw_wine_sockopt.o';run([*flags,'-c',ROOT/'platform/ps4/pw_wine_soc
 command[1:1]=['--wrap=setsockopt','--wrap=getsockopt',str(sockopt)]
 # W195: the server's SIGUSR1 reaches one thread (platform/ps4/pw_wine_threads.c: kernel id to pthread_t,
 # filled from pthread_create, this link only; tools/build-wine-delete-server.py revises server/ptrace.c).
-threads=work/'pw_wine_threads.o';run([*flags,'-c',ROOT/'platform/ps4/pw_wine_threads.c','-o',threads])
+threads_source=ROOT/'platform/ps4/pw_wine_threads.c'
+if args.hk_irp_trace:
+    threads_source=work/'pw_wine_threads.c'
+    threads_source.write_text(instrument_thread_registry_source(
+        (ROOT/'platform/ps4/pw_wine_threads.c').read_text()))
+threads=work/'pw_wine_threads.o';run([*flags,'-c',threads_source,'-o',threads])
 command[1:1]=['--wrap=pthread_create',str(threads)]
 command[command.index('--script')+1]=str(link_script)
 first_lib=next(i for i,arg in enumerate(command) if arg.startswith('-L'))
@@ -1154,7 +1164,7 @@ license_inputs=sorted((ROOT/'LICENSES').glob('*.txt'))+[ROOT/'THIRD_PARTY.md']
 if not any(p.name=='NOTICE.txt' for p in license_inputs):raise SystemExit('LICENSES/NOTICE.txt is missing')
 for source in license_inputs:shutil.copyfile(source,licenses/source.name)
 head=subprocess.run(['git','-C',str(ROOT),'rev-parse','HEAD'],capture_output=True,text=True,check=True).stdout.strip()
-dirty=bool(subprocess.run(['git','-C',str(ROOT),'status','--porcelain','--untracked-files=no'],
+dirty=bool(subprocess.run(['git','-C',str(ROOT),'status','--porcelain','--untracked-files=all'],
                           capture_output=True,text=True,check=True).stdout.strip())
 # the tag and asset names tools/ci/release.py publishes: orbisdesk-<version>-<commit[:12]>
 release_tag='orbisdesk-'+args.app_version+'-'+head[:12]
@@ -1691,6 +1701,12 @@ for source in ('tools/build-mangojuice-hw.py','mangojuice.lock.json'):  # MangoJ
 manifest['source_hashes']['tools/build-winecfg-hw.py']=sha(ROOT/'tools/build-winecfg-hw.py')  # W182
 manifest['source_hashes']['tools/build-dxgi-hw.py']=sha(ROOT/'tools/build-dxgi-hw.py')  # W192
 manifest['source_hashes']['platform/ps4/pw_wine_threads.c']=sha(ROOT/'platform/ps4/pw_wine_threads.c')  # W195
+manifest['diagnostic_trace']={'hk_irp_request_139':args.hk_irp_trace}
+if args.hk_irp_trace:
+    manifest['source_hashes']['tools/hk_irp_trace.py']=sha(ROOT/'tools/hk_irp_trace.py')
+    manifest['source_hashes']['tools/build-wine-delete-server.py']=sha(ROOT/'tools/build-wine-delete-server.py')
+    manifest['diagnostic_trace']['server_object_sha256']=sha(ROOT/delete_server['object'])
+    manifest['diagnostic_trace']['thread_signal_object_sha256']=sha(threads)
 manifest['source_hashes']['tools/build-nsi-hw.py']=sha(ROOT/'tools/build-nsi-hw.py')  # W174 (phase 8)
 manifest['source_hashes']['tools/stage-wine-mono.py']=sha(ROOT/'tools/stage-wine-mono.py')  # Wine Mono
 for source in ('tools/stage-wine-gecko.py','tools/stage-mshtml-hw.py','fixtures/win32/webview.c','fixtures/web/index.html',

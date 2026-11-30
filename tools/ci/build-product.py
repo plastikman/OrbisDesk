@@ -11,7 +11,7 @@ from product_blocks import (build_graphics, build_wine, graphics_environment, ll
                             prepare_sources, python, require_clean_workspace, step, wine_prerequisites)
 
 
-def build(version, cache_mode='reuse'):
+def build(version, cache_mode='reuse', hk_irp_trace=False):
     require_clean_workspace()
     cache = ProductCache(cache_mode)
     prepare_sources()
@@ -45,7 +45,7 @@ def build(version, cache_mode='reuse'):
                  'build-nsi-hw', 'build-dxgi-hw', 'build-winmm-hw',
                  'build-taskmgr-hw', 'build-winecfg-hw', 'build-explorer-hw', 'build-guest-hw',
                  'build-wfm', 'build-dos-runtime', 'build-games', 'make-icons', 'make-start-menu', 'make-app-icon'):
-        python(name)
+        python(name, '--hk-irp-trace') if name == 'build-wine-delete-server' and hk_irp_trace else python(name)
     python('build-guest-hw', '--process32-only')
     # MangoJuice: its pinned MSYS2 GTK4 runtime and Ubuntu host tools are downloaded here (mangojuice.lock.json)
     python('build-mangojuice-hw', '--fetch')
@@ -61,7 +61,10 @@ def build(version, cache_mode='reuse'):
     # the separate-process loader (PR #38): build-wine-hardware stages out/process-loader/elfldr.elf, built with the
     # PS4 payload SDK that --fetch downloads and verifies (tools/process-loader.lock.json)
     python('build-process-loader', '--fetch')
-    python('build-wine-hardware', '--app-version', version)
+    hardware_args = ['--app-version', version]
+    if hk_irp_trace:
+        hardware_args.append('--hk-irp-trace')
+    python('build-wine-hardware', *hardware_args)
     # the builder's build ID (W288, W302, ...) names its output folder; exactly one in a clean workspace
     manifests = list((ROOT / 'out').glob('wine-hardware-w*/manifest.json'))
     if len(manifests) != 1:
@@ -72,6 +75,7 @@ def build(version, cache_mode='reuse'):
     write_json(RESULTS / 'product-build.json', {
         'source_sha': revision(), 'manifest': str(manifest.relative_to(ROOT)), 'manifest_sha256': sha(manifest),
         'build_scope': 'fresh hosted workspace with verified dependency snapshots; packaging and import closure only',
+        'hk_irp_trace': hk_irp_trace,
         'dependency_cache': cache.status,
         'Wine_booted': False, 'hardware_status': 'pending', 'status': 'built'})
     write_json(RESULTS / 'product-environment.json', {
@@ -85,12 +89,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--version', required=True)
     parser.add_argument('--cache-mode', choices=('cold', 'reuse'), default='reuse')
+    parser.add_argument('--hk-irp-trace', action='store_true',
+                        help='build a Hollow Knight request-139/APC diagnostic package')
     args = parser.parse_args()
     import re
     if not re.fullmatch(r'[0-9]{2}\.[0-9]{2}', args.version):
         parser.error('Version must be NN.NN')
     try:
-        build(args.version, args.cache_mode)
+        build(args.version, args.cache_mode, args.hk_irp_trace)
     except Exception as exc:
         write_json(RESULTS / 'product-failure.json', {'source_sha': revision(), 'error': str(exc), 'status': 'failed'})
         raise

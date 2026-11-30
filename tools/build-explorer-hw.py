@@ -173,7 +173,7 @@ static void add_taskbar_button( HWND hwnd )
         DWORD process, tid = GetWindowThreadProcessId( hwnd, &process );
         if (!tid || (process == GetCurrentProcessId() && !is_guest_thread( tid ))) return;
     }''','Taskbar buttons for guest windows.')
-revise('systray.c','#include <wine/debug.h>','#include <winternl.h>\n#include <wine/debug.h>','TEB and NtQueryInformationThread.')
+revise('systray.c','#include <wine/debug.h>','#include <winternl.h>\n#include <wine/exception.h>\n#include <wine/debug.h>','TEB, NtQueryInformationThread and guarded stack unwinding.')
 # W057: Start menu icons. add_folder_contents hands add_shell_item a pidl relative to the
 # folder being listed, but SHGetFileInfo(SHGFI_PIDL) takes an absolute one, so entries
 # inside folders got no icon. The entry's parsing path from its folder gives the icon
@@ -507,7 +507,26 @@ static void orbis_dump_thread( DWORD tid )
         orbis_dump_address( tid, "frame", frame, context.Rip );
         if (context.Rsp < stack_low || context.Rsp + 8 > stack_high || !orbis_dump_image( context.Rip, &base )) break;
         if ((function = RtlLookupFunctionEntry( context.Rip, &base, NULL )))
-            RtlVirtualUnwind( UNW_FLAG_NHANDLER, base, context.Rip, function, &context, &data, &establisher, NULL );
+        {
+            BOOL unwind_ok = TRUE;
+
+            /* A guest's saved context and unwind metadata may be malformed even when its
+             * initial RIP/RSP are in mapped image/stack ranges. Keep dumpnow observational:
+             * do not let one invalid guest frame fault Explorer's monitor thread. */
+            __TRY
+            {
+                RtlVirtualUnwind( UNW_FLAG_NHANDLER, base, context.Rip, function,
+                                  &context, &data, &establisher, NULL );
+            }
+            __EXCEPT_ALL
+            {
+                ERR( "PWDUMP thread=%04lx unwind_fault frame=%u rip=%Ix rsp=%Ix code=%lx\\n",
+                     tid, frame, context.Rip, context.Rsp, GetExceptionCode() );
+                unwind_ok = FALSE;
+            }
+            __ENDTRY
+            if (!unwind_ok) break;
+        }
         else
         {
             context.Rip = *(ULONG_PTR *)context.Rsp;

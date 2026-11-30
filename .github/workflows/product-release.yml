@@ -12,6 +12,10 @@ on:
         type: choice
         options: [reuse, cold]
         default: reuse
+      hk_irp_trace:
+        description: 'Build request-139/APC tracing for Hollow Knight diagnosis'
+        type: boolean
+        default: false
   push:
     branches: [main]
 permissions:
@@ -103,9 +107,15 @@ jobs:
       - name: Build product from pinned sources
         env:
           PRODUCT_VERSION: ${{ needs.authorize.outputs.version }}
+          HK_IRP_TRACE: ${{ inputs.hk_irp_trace }}
           # read-only: downloads the prebuilt blocks pinned in prebuilt-blocks.lock.json on a cache miss
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/ci/build-product.py --version "$PRODUCT_VERSION" --cache-mode "$PRODUCT_CACHE_MODE"
+        run: |
+          args=()
+          if [[ "$HK_IRP_TRACE" == 'true' ]]; then
+            args+=(--hk-irp-trace)
+          fi
+          python3 tools/ci/build-product.py --version "$PRODUCT_VERSION" --cache-mode "$PRODUCT_CACHE_MODE" "${args[@]}"
       - name: Verify reusable blocks even if a later product phase failed
         id: product-ready
         if: always() && !cancelled()

@@ -7,8 +7,13 @@ socket non-blocking with fcntl(F_SETFL, O_NONBLOCK), which the console refuses o
 three calls go to pw_wine_socket_nonblock (platform/ps4/pw_wine_net.c: fcntl, then libSceNet's
 SO_NBIO, traced when both fail). The one MSG_DONTWAIT recv gets the kernel's flag number (the
 SDK's 0x40 is FreeBSD's MSG_WAITALL)."""
-import pathlib,json,hashlib,subprocess
+import argparse,pathlib,json,hashlib,subprocess
+from hk_irp_trace import instrument_async_source, instrument_device_source, instrument_thread_source
 ROOT=pathlib.Path(__file__).resolve().parents[1]
+parser=argparse.ArgumentParser(description='Rebuild the OrbisDesk in-process Wine server objects')
+parser.add_argument('--hk-irp-trace',action='store_true',
+                    help='add request-139 APC stages for Hollow Knight stall diagnosis')
+args=parser.parse_args()
 base=json.loads((ROOT/'build/wine-server/report.json').read_text())
 entry=next(e for e in base['results'] if e['unit']=='fd')
 source=ROOT/'.deps/wine/ps4-overlay/server/fd.c'
@@ -105,6 +110,7 @@ static volatile int pw_server_kind, pw_server_unix_fd, pw_server_event;
 static void *volatile pw_server_func;
 
 extern volatile int pw_request_stage, pw_request_fd;   /* request.c, PoP D.7 */
+@IRP_DECL@
 
 static void *pw_server_watch( void *arg )
 {
@@ -125,11 +131,11 @@ static void *pw_server_watch( void *arg )
                 struct thread *client = current;  /* set while a request is handled */
 
                 len = snprintf( text, sizeof(text),
-                                "PWSERVER stuck_s=%u kind=%s func=%p watch=%p unix_fd=%d event=%x client=%04x req=%d rstage=%x rfd=%d\\n",
+                                "PWSERVER stuck_s=%u kind=%s func=%p watch=%p unix_fd=%d event=%x client=%04x req=%d rstage=%x rfd=%d@IRP_FMT@\\n",
                                 stuck, pw_server_kind == 1 ? "fd" : "timer", pw_server_func, (void *)pw_server_watch,
                                 pw_server_unix_fd,
                                 pw_server_event, client ? client->id : 0,
-                                client ? (int)client->req.request_header.req : -1, pw_request_stage, pw_request_fd );
+                                client ? (int)client->req.request_header.req : -1, pw_request_stage, pw_request_fd@IRP_ARGS@ );
             }
         }
         else
@@ -158,7 +164,9 @@ static inline void fd_poll_event( struct fd *fd, int event )
 #ifdef __ORBIS__
     pw_server_step++;
 #endif
-}'''),
+}'''.replace('@IRP_DECL@', 'extern volatile int pw_irp_stage, pw_irp_apc_target;  /* request 139 trace */' if args.hk_irp_trace else '')
+    .replace('@IRP_FMT@', ' irp_stage=%d apc_target=%04x' if args.hk_irp_trace else '')
+    .replace('@IRP_ARGS@', ', pw_irp_stage, pw_irp_apc_target' if args.hk_irp_trace else '')),
     ('''            list_remove( &timeout->entry );
             timeout->callback( timeout->private );
             free( timeout );''',
@@ -406,6 +414,7 @@ DECL_HANDLER(new_thread)
 #endif''')):
     if thread_text.count(old)!=1:raise SystemExit('Unexpected context in server/thread.c: '+old[:60])
     thread_text=thread_text.replace(old,new)
+if args.hk_irp_trace:thread_text=instrument_thread_source(thread_text)
 thread_selected=work/'thread.c';thread_selected.write_text(thread_text);thread_obj=work/'thread.o'
 thread_command=[str(thread_selected) if arg==str(thread_source) else str(thread_obj) if arg==str(ROOT/'build/wine-server/thread.o') else arg
                 for arg in thread_entry['command']]
@@ -636,6 +645,30 @@ request_command=[str(request_selected) if arg==str(request_source) else str(requ
 if str(request_obj) not in request_command or str(request_selected) not in request_command:raise SystemExit('request.o recipe changed')
 with (work/'request-compile.log').open('w') as log:
     subprocess.run(request_command,cwd=ROOT/'.deps/wine/ps4-unix',stdout=log,stderr=subprocess.STDOUT,check=True)
+device_entry=next(e for e in base['results'] if e['unit']=='device')
+device_source=ROOT/'.deps/wine/source/server/device.c'
+if sha(device_source)!=device_entry['source_sha256']:raise SystemExit('Server device source changed from proven input')
+device_selected=work/'device.c'
+device_text=device_source.read_text()
+device_selected.write_text(instrument_device_source(device_text) if args.hk_irp_trace else device_text)
+device_obj=work/'device.o'
+device_command=[str(device_selected) if arg==str(device_source) else str(device_obj) if arg==str(ROOT/'build/wine-server/device.o') else arg
+                for arg in device_entry['command']]
+if str(device_obj) not in device_command or str(device_selected) not in device_command:raise SystemExit('device.o recipe changed')
+with (work/'device-compile.log').open('w') as log:
+    subprocess.run(device_command,cwd=ROOT/'.deps/wine/ps4-unix',stdout=log,stderr=subprocess.STDOUT,check=True)
+async_entry=next(e for e in base['results'] if e['unit']=='async')
+async_source=ROOT/'.deps/wine/source/server/async.c'
+if sha(async_source)!=async_entry['source_sha256']:raise SystemExit('Server async source changed from proven input')
+async_selected=work/'async.c'
+async_text=async_source.read_text()
+async_selected.write_text(instrument_async_source(async_text) if args.hk_irp_trace else async_text)
+async_obj=work/'async.o'
+async_command=[str(async_selected) if arg==str(async_source) else str(async_obj) if arg==str(ROOT/'build/wine-server/async.o') else arg
+               for arg in async_entry['command']]
+if str(async_obj) not in async_command or str(async_selected) not in async_command:raise SystemExit('async.o recipe changed')
+with (work/'async-compile.log').open('w') as log:
+    subprocess.run(async_command,cwd=ROOT/'.deps/wine/ps4-unix',stdout=log,stderr=subprocess.STDOUT,check=True)
 units=[]
 for unit in base['results']:
     original=ROOT/'build/wine-server'/(unit['unit']+'.o')
@@ -643,13 +676,15 @@ for unit in base['results']:
     units.append(obj if unit['unit']=='fd' else sock_obj if unit['unit']=='sock' else
                  thread_obj if unit['unit']=='thread' else registry_obj if unit['unit']=='registry' else
                  ptrace_obj if unit['unit']=='ptrace' else process_obj if unit['unit']=='process' else
-                 request_obj if unit['unit']=='request' else original)
+                 request_obj if unit['unit']=='request' else device_obj if unit['unit']=='device' else
+                 async_obj if unit['unit']=='async' else original)
 combined=work/'combined.o'
 subprocess.run(['ld.lld','-r','-o',str(combined),*map(str,units)],check=True)
 mapping=ROOT/'build/wine-server/namespace.txt'
 namespaced=work/'inprocess.o'
 subprocess.run(['objcopy','--redefine-syms='+str(mapping),str(combined),str(namespaced)],check=True)
-report={'wine_commit':base['wine_commit'],'original_source_sha256':sha(source),'source_sha256':sha(selected),
+report={'wine_commit':base['wine_commit'],'hk_irp_trace':args.hk_irp_trace,
+        'original_source_sha256':sha(source),'source_sha256':sha(selected),
         'fd_object_sha256':sha(obj),'object':str(namespaced.relative_to(ROOT)),'object_sha256':sha(namespaced),
         'namespace_sha256':sha(mapping),'original_units_verified':len(units),'command':command,
         'sock':{'original_source_sha256':sha(sock_source),'source_sha256':sha(sock_selected),
@@ -661,5 +696,9 @@ report={'wine_commit':base['wine_commit'],'original_source_sha256':sha(source),'
         'ptrace':{'original_source_sha256':sha(ptrace_source),'source_sha256':sha(ptrace_selected),
                   'object_sha256':sha(ptrace_obj),'command':ptrace_command},
         'request':{'original_source_sha256':sha(request_source),'source_sha256':sha(request_selected),
-                   'object_sha256':sha(request_obj),'command':request_command}}
+                   'object_sha256':sha(request_obj),'command':request_command},
+        'device':{'original_source_sha256':sha(device_source),'source_sha256':sha(device_selected),
+                  'object_sha256':sha(device_obj),'command':device_command},
+        'async':{'original_source_sha256':sha(async_source),'source_sha256':sha(async_selected),
+                 'object_sha256':sha(async_obj),'command':async_command}}
 (work/'report.json').write_text(json.dumps(report,indent=2)+'\n');print(json.dumps(report))
