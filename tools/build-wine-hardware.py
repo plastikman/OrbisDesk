@@ -66,7 +66,9 @@ wrapper=work/'wine_hardware.o';run([*flags,'-DPW_MANGOHUD_LAYER_ENABLED='+str(in
     '-DPW_PERF_DIAGNOSTICS='+str(int(args.performance_diagnostics)),
     '-DHW_VERSION="'+args.app_version+'"',
     '-I'+str(ROOT/'native'),'-c',ROOT/'native/wine_hardware.c','-o',wrapper])
-heap=work/'native_heap.o';run([*flags,'-c',ROOT/'native/native_heap.c','-o',heap])
+heap=work/'native_heap.o';heap_flags=[*flags]
+if args.hk_irp_trace:heap_flags.append('-DPW_HK_IRP_TRACE')
+run([*heap_flags,'-c',ROOT/'native/native_heap.c','-o',heap])
 telemetry=work/'telemetry.o';run([*flags,'-I'+str(ROOT/'platform/ps4'),'-c',ROOT/'native/telemetry.c','-o',telemetry])
 # W135: the 32-bit compatibility-mode probe (phase 5)
 compat32=work/'compat32_probe.o';run([*flags,'-c',ROOT/'native/compat32_probe.c','-o',compat32])

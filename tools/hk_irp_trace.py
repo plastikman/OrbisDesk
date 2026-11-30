@@ -6,8 +6,13 @@ The watchdog stage values map as follows: 1-4 request handler/handle lifetime,
 and 50-64 APC creation, signal, queue insertion, and wakeup. Values 65-76
 split OrbisDesk's pthread registry lock, pthread_kill, and unlock/restore
 path; 80-89 split the final IRP destructor; 90-101 split its final object
-release. The trace writes no per-request records; fd.c samples this value
-only when its existing server-step watchdog reports a stuck step.
+release; 110-135 split free_object and the wrapped allocator lock/free path:
+110-111 enter the IRP free path; 112/113 distinguish waiting for OrbisDesk's
+native heap lock from being inside musl free; 114-115 mark return from free
+and lock release; 120-122 bracket security-descriptor/object-count cleanup;
+130-135 distinguish the final object free and its allocator-lock/free stages.
+The trace writes no per-request records; fd.c samples this value only when
+its existing server-step watchdog reports a stuck step.
 """
 
 
@@ -195,7 +200,9 @@ static void set_irp_result( struct irp_call *irp, unsigned int status,
 
 
 def instrument_object_source(text):
-    return replace_once(
+    text = replace_once(text, "#include <stdlib.h>", "#include <stdlib.h>\n#include <stdint.h>",
+                        "server/object.c uintptr_t include")
+    text = replace_once(
         text,
         """void release_object( void *ptr )
 {
@@ -264,6 +271,62 @@ def instrument_object_source(text):
 #endif
 }""",
         "server/object.c final IRP release",
+    )
+    return replace_once(
+        text,
+        """static void free_object( struct object *obj )
+{
+    free( obj->sd );
+    obj->ops->type->obj_count--;
+#ifdef DEBUG_OBJECTS
+    list_remove( &obj->obj_list );
+    memset( obj, 0xaa, obj->ops->size );
+#endif
+    free( obj );
+}""",
+        """static void free_object( struct object *obj )
+{
+#ifdef __ORBIS__
+    extern volatile int pw_irp_stage;
+    extern void *volatile pw_irp_release_obj;
+    extern volatile uintptr_t pw_irp_heap_target_thread;
+    extern uintptr_t pw_irp_heap_current_thread(void);
+    int trace_irp = (void *)obj == pw_irp_release_obj;
+    if (trace_irp)
+    {
+        __atomic_store_n(&pw_irp_heap_target_thread, pw_irp_heap_current_thread(), __ATOMIC_RELAXED);
+        __atomic_store_n(&pw_irp_stage, 110, __ATOMIC_RELAXED);  /* enter free_object */
+    }
+#endif
+#ifdef __ORBIS__
+    if (trace_irp) __atomic_store_n(&pw_irp_stage, 111, __ATOMIC_RELAXED);
+#endif
+    /* 112 waits for the native heap lock, 113 is inside musl free, 114 is
+     * after musl free, and 115 is after the lock is released. */
+    free( obj->sd );
+#ifdef __ORBIS__
+    if (trace_irp) __atomic_store_n(&pw_irp_stage, 120, __ATOMIC_RELAXED);
+#endif
+#ifdef __ORBIS__
+    if (trace_irp) __atomic_store_n(&pw_irp_stage, 121, __ATOMIC_RELAXED);  /* update object-type count */
+#endif
+    obj->ops->type->obj_count--;
+#ifdef __ORBIS__
+    if (trace_irp) __atomic_store_n(&pw_irp_stage, 122, __ATOMIC_RELAXED);
+#endif
+#ifdef DEBUG_OBJECTS
+    list_remove( &obj->obj_list );
+    memset( obj, 0xaa, obj->ops->size );
+#endif
+#ifdef __ORBIS__
+    if (trace_irp) __atomic_store_n(&pw_irp_stage, 130, __ATOMIC_RELAXED);
+#endif
+    free( obj );
+#ifdef __ORBIS__
+    if (trace_irp) __atomic_store_n(&pw_irp_stage, 135, __ATOMIC_RELAXED);
+#endif
+}""",
+        "server/object.c final IRP object storage release",
     )
 
 

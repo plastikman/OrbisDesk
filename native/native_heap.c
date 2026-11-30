@@ -28,6 +28,24 @@ static uintptr_t owner;
 static unsigned int depth;
 static unsigned long long operations, nested, waits;
 
+#ifdef PW_HK_IRP_TRACE
+extern volatile int pw_irp_stage;
+volatile uintptr_t pw_irp_heap_target_thread;
+
+uintptr_t pw_irp_heap_current_thread(void)
+{
+    return (uintptr_t)scePthreadSelf();
+}
+
+static int pw_irp_heap_trace(int expected_stage)
+{
+    int stage = __atomic_load_n(&pw_irp_stage, __ATOMIC_RELAXED);
+    if (stage != expected_stage) return 0;
+    return __atomic_load_n(&pw_irp_heap_target_thread, __ATOMIC_RELAXED) ==
+           (uintptr_t)scePthreadSelf();
+}
+#endif
+
 /* Alice 04.87: std::bad_alloc precedes an abort, but says neither how much was
  * requested nor who requested it. Record failed allocations after releasing the
  * allocator lock, using only the raw logger (no allocation/stdio/TLS unwinding).
@@ -123,11 +141,24 @@ int __wrap_posix_memalign(void **ptr, size_t alignment, size_t size)
 void __wrap_free(void *ptr)
 {
     int heap_errno = errno;
+#ifdef PW_HK_IRP_TRACE
+    int trace_stage = pw_irp_heap_trace(111) ? 112 : pw_irp_heap_trace(130) ? 131 : 0;
+    if (trace_stage) __atomic_store_n(&pw_irp_stage, trace_stage, __ATOMIC_RELAXED);
+#endif
     heap_enter();
+#ifdef PW_HK_IRP_TRACE
+    if (trace_stage) __atomic_store_n(&pw_irp_stage, trace_stage + 1, __ATOMIC_RELAXED);
+#endif
     errno = heap_errno;
     __real_free(ptr);
+#ifdef PW_HK_IRP_TRACE
+    if (trace_stage) __atomic_store_n(&pw_irp_stage, trace_stage + 2, __ATOMIC_RELAXED);
+#endif
     heap_errno = errno;
     heap_leave();
+#ifdef PW_HK_IRP_TRACE
+    if (trace_stage) __atomic_store_n(&pw_irp_stage, trace_stage + 3, __ATOMIC_RELAXED);
+#endif
     errno = heap_errno;
 }
 
