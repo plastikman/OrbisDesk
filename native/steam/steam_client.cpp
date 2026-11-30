@@ -20,6 +20,7 @@
 // Host: steam_client; buttons from stdin ("x", "o", "t", "u", "d").
 #include <errno.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>

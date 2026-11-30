@@ -583,6 +583,8 @@ void AddBrowsed(Shell& shell) {
   AddGames(shell, {game}, {cover}, {chosen});
 }
 
+#include "steam_import.inc.cpp"
+
 // The add flow from the Library's tile or Settings: the games found on the console, or the browser.
 void AddNonSteam(Shell& shell) {
   Splash("LOOKING FOR GAMES ON THIS CONSOLE");
@@ -611,12 +613,13 @@ void AddNonSteam(Shell& shell) {
     view.note = "Setup, uninstall, update and crash-report programs are left out. A game already in the library is not listed "
                 "again. Names and covers can be changed later on the game's page.";
     view.hints = {{bp::kNoButton, bp::kUpDown, "CHOOSE"}, {bp::kCross, "", "TICK"}, {bp::kSquare, "", "BROWSE"},
-                  {bp::kNoButton, "OPTIONS", "ADD TICKED"}, {bp::kCircle, "", "CANCEL"}};
+                  {bp::kNoButton, "OPTIONS", "ADD TICKED"}, {bp::kTriangle, "", "IMPORT FOLDERS"}, {bp::kCircle, "", "CANCEL"}};
     Present([&](bp::Painter& p) { bp::DrawFound(p, view); });
     const unsigned button = steam_ui_wait(STEAM_UI_UP | STEAM_UI_DOWN | STEAM_UI_CROSS | STEAM_UI_CIRCLE | STEAM_UI_SQUARE |
-                                          STEAM_UI_OPTIONS);
+                                          STEAM_UI_OPTIONS | STEAM_UI_TRIANGLE);
     const int n = static_cast<int>(found.size());
     if (button == STEAM_UI_CIRCLE) return;
+    if (button == STEAM_UI_TRIANGLE) { ImportGames(shell); return; }
     if (button == STEAM_UI_UP && selected > 0) --selected;
     else if (button == STEAM_UI_DOWN && selected + 1 < n) ++selected;
     else if (button == STEAM_UI_CROSS && selected < n) ticked[static_cast<std::size_t>(selected)] = !ticked[static_cast<std::size_t>(selected)];
