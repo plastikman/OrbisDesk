@@ -27,6 +27,10 @@ extern int __real_posix_memalign(void **, size_t, size_t);
 static uintptr_t owner;
 static unsigned int depth;
 static unsigned long long operations, nested, waits;
+#ifdef PW_HK_IRP_TRACE
+static uintptr_t heap_owner_caller;
+static unsigned heap_owner_kind, heap_owner_epoch, heap_wait_reports;
+#endif
 
 #ifdef PW_HK_IRP_TRACE
 extern volatile int pw_irp_stage;
@@ -57,7 +61,7 @@ static unsigned allocation_failures;
 static void heap_line(const char *prefix,const char *const *names,const uint64_t *values,unsigned count)
 {
     static const char digits[]="0123456789abcdef";
-    char line[256];unsigned n=0;
+    char line[768];unsigned n=0;
     for(unsigned i=0;prefix[i];i++)line[n++]=prefix[i];
     for(unsigned i=0;i<count;i++) {
         line[n++]=' ';
@@ -79,10 +83,15 @@ static void heap_failure(uint64_t kind,size_t size,size_t count,int error,uintpt
     heap_line("PWHEAP allocation_failed v=1",names,values,sizeof(values)/sizeof(values[0]));
 }
 
-static void heap_enter(void)
+static void heap_enter(unsigned kind, uintptr_t caller)
 {
     uintptr_t self = (uintptr_t)scePthreadSelf();
     uintptr_t expected;
+#ifdef PW_HK_IRP_TRACE
+    unsigned spins = 0;
+#else
+    (void)kind; (void)caller;
+#endif
 
     /* Allocation-family functions may call each other through wrapped symbols.
      * Owner identity comes from libkernel, independently of Wine's GS/TEB.
@@ -100,8 +109,34 @@ static void heap_enter(void)
         if (__atomic_compare_exchange_n(&owner, &expected, self, 0,
                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
         __atomic_add_fetch(&waits, 1, __ATOMIC_RELAXED);
+#ifdef PW_HK_IRP_TRACE
+        /* Raw bounded records only; never allocate or use stdio while waiting.
+         * Metadata is sampled, so include owner/epoch twice to detect turnover. */
+        if (++spins == 65536) {
+            spins = 0;
+            if (pw_native_log_fd >= 0 && pw_native_raw_syscall &&
+                __atomic_load_n(&heap_wait_reports, __ATOMIC_RELAXED) < 16) {
+                unsigned n = __atomic_add_fetch(&heap_wait_reports, 1, __ATOMIC_RELAXED);
+                if (n <= 16) {
+                    static const char *const names[]={"n","waiter","owner","epoch","kind","caller","wait_kind","wait_caller","owner2","epoch2"};
+                    const uint64_t values[]={n,self,__atomic_load_n(&owner,__ATOMIC_ACQUIRE),
+                        __atomic_load_n(&heap_owner_epoch,__ATOMIC_RELAXED),
+                        __atomic_load_n(&heap_owner_kind,__ATOMIC_RELAXED),
+                        __atomic_load_n(&heap_owner_caller,__ATOMIC_RELAXED),kind,caller,
+                        __atomic_load_n(&owner,__ATOMIC_ACQUIRE),
+                        __atomic_load_n(&heap_owner_epoch,__ATOMIC_RELAXED)};
+                    heap_line("PWHEAP lock_wait v=1",names,values,sizeof(values)/sizeof(values[0]));
+                }
+            }
+        }
+#endif
         sceKernelUsleep(1);
     }
+#ifdef PW_HK_IRP_TRACE
+    __atomic_store_n(&heap_owner_caller,caller,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_owner_kind,kind,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&heap_owner_epoch,1,__ATOMIC_RELAXED);
+#endif
     depth = 1;
     ++operations;
 }
@@ -114,7 +149,7 @@ static void heap_leave(void)
 
 #define HEAP_RETURN(type, expression, failure, kind, size, count, block) do { \
     int heap_errno = errno; \
-    heap_enter(); \
+    heap_enter(kind,(uintptr_t)__builtin_return_address(0)); \
     errno = heap_errno; \
     type result = (expression); \
     heap_errno = errno; \
@@ -145,7 +180,7 @@ void __wrap_free(void *ptr)
     int trace_stage = pw_irp_heap_trace(111) ? 112 : pw_irp_heap_trace(130) ? 131 : 0;
     if (trace_stage) __atomic_store_n(&pw_irp_stage, trace_stage, __ATOMIC_RELAXED);
 #endif
-    heap_enter();
+    heap_enter(8,(uintptr_t)__builtin_return_address(0));
 #ifdef PW_HK_IRP_TRACE
     if (trace_stage) __atomic_store_n(&pw_irp_stage, trace_stage + 1, __ATOMIC_RELAXED);
 #endif
@@ -268,7 +303,7 @@ void pw_native_heap_report(void)
 {
     unsigned long long calls, recursion, contention;
     int heap_errno = errno;
-    heap_enter();
+    heap_enter(9,(uintptr_t)__builtin_return_address(0));
     calls = operations;
     recursion = nested;
     contention = __atomic_load_n(&waits, __ATOMIC_RELAXED);
