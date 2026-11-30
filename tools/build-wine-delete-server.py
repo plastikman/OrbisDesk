@@ -8,7 +8,7 @@ three calls go to pw_wine_socket_nonblock (platform/ps4/pw_wine_net.c: fcntl, th
 SO_NBIO, traced when both fail). The one MSG_DONTWAIT recv gets the kernel's flag number (the
 SDK's 0x40 is FreeBSD's MSG_WAITALL)."""
 import argparse,pathlib,json,hashlib,subprocess
-from hk_irp_trace import instrument_async_source, instrument_device_source, instrument_thread_source
+from hk_irp_trace import instrument_async_source, instrument_device_source, instrument_object_source, instrument_thread_source
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser(description='Rebuild the OrbisDesk in-process Wine server objects')
 parser.add_argument('--hk-irp-trace',action='store_true',
@@ -657,6 +657,19 @@ device_command=[str(device_selected) if arg==str(device_source) else str(device_
 if str(device_obj) not in device_command or str(device_selected) not in device_command:raise SystemExit('device.o recipe changed')
 with (work/'device-compile.log').open('w') as log:
     subprocess.run(device_command,cwd=ROOT/'.deps/wine/ps4-unix',stdout=log,stderr=subprocess.STDOUT,check=True)
+object_obj=None
+if args.hk_irp_trace:
+    object_entry=next(e for e in base['results'] if e['unit']=='object')
+    object_source=ROOT/'.deps/wine/source/server/object.c'
+    if sha(object_source)!=object_entry['source_sha256']:raise SystemExit('Server object source changed from proven input')
+    object_selected=work/'object.c'
+    object_selected.write_text(instrument_object_source(object_source.read_text()))
+    object_obj=work/'object.o'
+    object_command=[str(object_selected) if arg==str(object_source) else str(object_obj) if arg==str(ROOT/'build/wine-server/object.o') else arg
+                    for arg in object_entry['command']]
+    if str(object_obj) not in object_command or str(object_selected) not in object_command:raise SystemExit('object.o recipe changed')
+    with (work/'object-compile.log').open('w') as log:
+        subprocess.run(object_command,cwd=ROOT/'.deps/wine/ps4-unix',stdout=log,stderr=subprocess.STDOUT,check=True)
 async_entry=next(e for e in base['results'] if e['unit']=='async')
 async_source=ROOT/'.deps/wine/source/server/async.c'
 if sha(async_source)!=async_entry['source_sha256']:raise SystemExit('Server async source changed from proven input')
@@ -677,6 +690,7 @@ for unit in base['results']:
                  thread_obj if unit['unit']=='thread' else registry_obj if unit['unit']=='registry' else
                  ptrace_obj if unit['unit']=='ptrace' else process_obj if unit['unit']=='process' else
                  request_obj if unit['unit']=='request' else device_obj if unit['unit']=='device' else
+                 object_obj if unit['unit']=='object' and object_obj else
                  async_obj if unit['unit']=='async' else original)
 combined=work/'combined.o'
 subprocess.run(['ld.lld','-r','-o',str(combined),*map(str,units)],check=True)
@@ -699,6 +713,8 @@ report={'wine_commit':base['wine_commit'],'hk_irp_trace':args.hk_irp_trace,
                    'object_sha256':sha(request_obj),'command':request_command},
         'device':{'original_source_sha256':sha(device_source),'source_sha256':sha(device_selected),
                   'object_sha256':sha(device_obj),'command':device_command},
+        'object_release_trace':({'original_source_sha256':sha(object_source),'source_sha256':sha(object_selected),
+                                 'object_sha256':sha(object_obj),'command':object_command} if object_obj else None),
         'async':{'original_source_sha256':sha(async_source),'source_sha256':sha(async_selected),
                  'object_sha256':sha(async_obj),'command':async_command}}
 (work/'report.json').write_text(json.dumps(report,indent=2)+'\n');print(json.dumps(report))

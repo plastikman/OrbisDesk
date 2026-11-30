@@ -5,8 +5,9 @@ The watchdog stage values map as follows: 1-4 request handler/handle lifetime,
 30-37 IOSB completion, 40-48 APC, async-fd reselection, and async release,
 and 50-64 APC creation, signal, queue insertion, and wakeup. Values 65-76
 split OrbisDesk's pthread registry lock, pthread_kill, and unlock/restore
-path. The trace writes no per-request records; fd.c samples this value only
-when its existing server-step watchdog reports a stuck step.
+path; 80-89 split the final IRP destructor; 90-101 split its final object
+release. The trace writes no per-request records; fd.c samples this value
+only when its existing server-step watchdog reports a stuck step.
 """
 
 
@@ -18,6 +19,64 @@ def replace_once(text, old, new, label):
 
 
 def instrument_device_source(text):
+    start = text.index("static void irp_call_destroy( struct object *obj )\n{")
+    end = text.index("\nstatic struct irp_call *create_irp", start)
+    old = text[start:end].rstrip()
+    if old.count("release_object( irp->iosb )") != 1 or old.count("release_object( irp->thread )") != 1:
+        raise SystemExit("Unexpected pinned Wine context in server/device.c IRP destructor")
+    text = text[:start] + """static void irp_call_destroy( struct object *obj )
+{
+    struct irp_call *irp = (struct irp_call *)obj;
+#ifdef __ORBIS__
+    extern volatile int pw_irp_stage;
+    pw_irp_stage = 80;
+#endif
+    if (irp->async)
+    {
+#ifdef __ORBIS__
+        pw_irp_stage = 81;
+#endif
+        async_terminate( irp->async, STATUS_CANCELLED );
+#ifdef __ORBIS__
+        pw_irp_stage = 82;
+#endif
+        release_object( irp->async );
+    }
+#ifdef __ORBIS__
+    pw_irp_stage = 83;
+#endif
+    if (irp->iosb)
+    {
+#ifdef __ORBIS__
+        pw_irp_stage = 84;
+#endif
+        release_object( irp->iosb );
+#ifdef __ORBIS__
+        pw_irp_stage = 85;
+#endif
+    }
+    if (irp->file)
+    {
+#ifdef __ORBIS__
+        pw_irp_stage = 86;
+#endif
+        release_object( irp->file );
+#ifdef __ORBIS__
+        pw_irp_stage = 87;
+#endif
+    }
+    if (irp->thread)
+    {
+#ifdef __ORBIS__
+        pw_irp_stage = 88;
+#endif
+        release_object( irp->thread );
+#ifdef __ORBIS__
+        pw_irp_stage = 89;
+#endif
+    }
+}
+""" + text[end+1:]
     text = replace_once(
         text,
         """static void set_irp_result( struct irp_call *irp, unsigned int status,
@@ -26,6 +85,7 @@ def instrument_device_source(text):
         """#ifdef __ORBIS__
 /* W303 Hollow Knight: fd.c's stuck watchdog reads this only after five seconds. */
 volatile int pw_irp_stage, pw_irp_apc_target;
+void *volatile pw_irp_release_obj;
 #define PW_IRP_STAGE(n) do { if (pw_irp_stage) pw_irp_stage = (n); } while (0)
 #else
 #define PW_IRP_STAGE(n) do { } while (0)
@@ -117,8 +177,13 @@ static void set_irp_result( struct irp_call *irp, unsigned int status,
         close_handle( current->process, req->handle );
 #ifdef __ORBIS__
         pw_irp_stage = 4;  /* release lookup reference */
+        pw_irp_release_obj = irp;
 #endif
         release_object( irp );
+#ifdef __ORBIS__
+        pw_irp_stage = 5;
+        pw_irp_release_obj = NULL;
+#endif
     }
 #ifdef __ORBIS__
     pw_irp_stage = 0;
@@ -127,6 +192,79 @@ static void set_irp_result( struct irp_call *irp, unsigned int status,
         "server/device.c request handler",
     )
     return text
+
+
+def instrument_object_source(text):
+    return replace_once(
+        text,
+        """void release_object( void *ptr )
+{
+    struct object *obj = (struct object *)ptr;
+    assert( obj->refcount );
+    if (!--obj->refcount)
+    {
+        assert( !obj->handle_count );
+        /* if the refcount is 0, nobody can be in the wait queue */
+        assert( list_empty( &obj->wait_queue ));
+        free_kernel_objects( obj );
+        unlink_named_object( obj );
+        if (obj->ops->destroy) obj->ops->destroy( obj );
+        free_object( obj );
+    }
+}""",
+        """void release_object( void *ptr )
+{
+    struct object *obj = (struct object *)ptr;
+#ifdef __ORBIS__
+    extern volatile int pw_irp_stage;
+    extern void *volatile pw_irp_release_obj;
+    int trace_irp = ptr == pw_irp_release_obj;
+    if (trace_irp) pw_irp_stage = 90;
+#endif
+    assert( obj->refcount );
+#ifdef __ORBIS__
+    if (trace_irp) pw_irp_stage = 91;
+#endif
+    if (!--obj->refcount)
+    {
+#ifdef __ORBIS__
+        if (trace_irp) pw_irp_stage = 92;
+#endif
+        assert( !obj->handle_count );
+        /* if the refcount is 0, nobody can be in the wait queue */
+        assert( list_empty( &obj->wait_queue ));
+#ifdef __ORBIS__
+        if (trace_irp) pw_irp_stage = 93;
+#endif
+        free_kernel_objects( obj );
+#ifdef __ORBIS__
+        if (trace_irp) pw_irp_stage = 94;
+#endif
+        unlink_named_object( obj );
+#ifdef __ORBIS__
+        if (trace_irp) pw_irp_stage = 95;
+#endif
+        if (obj->ops->destroy)
+        {
+#ifdef __ORBIS__
+            if (trace_irp) pw_irp_stage = 96;
+#endif
+            obj->ops->destroy( obj );
+#ifdef __ORBIS__
+            if (trace_irp) pw_irp_stage = 97;
+#endif
+        }
+        free_object( obj );
+#ifdef __ORBIS__
+        if (trace_irp) pw_irp_stage = 98;
+#endif
+    }
+#ifdef __ORBIS__
+    else if (trace_irp) pw_irp_stage = 101;
+#endif
+}""",
+        "server/object.c final IRP release",
+    )
 
 
 def instrument_async_source(text):
