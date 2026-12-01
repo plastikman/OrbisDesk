@@ -29,7 +29,14 @@ static unsigned int depth;
 static unsigned long long operations, nested, waits;
 #ifdef PW_HK_IRP_TRACE
 static uintptr_t heap_owner_caller;
-static unsigned heap_owner_kind, heap_owner_epoch, heap_wait_reports;
+static unsigned heap_owner_kind, heap_owner_epoch, heap_wait_reports, heap_owner_path;
+static size_t heap_owner_size;
+static int heap_owner_tid;
+extern int pthread_getthreadid_np(void);
+static void heap_path(unsigned path) {
+    if (__atomic_load_n(&owner,__ATOMIC_ACQUIRE)==(uintptr_t)scePthreadSelf())
+        __atomic_store_n(&heap_owner_path,path,__ATOMIC_RELAXED);
+}
 #endif
 
 #ifdef PW_HK_IRP_TRACE
@@ -83,14 +90,14 @@ static void heap_failure(uint64_t kind,size_t size,size_t count,int error,uintpt
     heap_line("PWHEAP allocation_failed v=1",names,values,sizeof(values)/sizeof(values[0]));
 }
 
-static void heap_enter(unsigned kind, uintptr_t caller)
+static void heap_enter(unsigned kind, uintptr_t caller, size_t requested)
 {
     uintptr_t self = (uintptr_t)scePthreadSelf();
     uintptr_t expected;
 #ifdef PW_HK_IRP_TRACE
     unsigned spins = 0;
 #else
-    (void)kind; (void)caller;
+    (void)kind; (void)caller; (void)requested;
 #endif
 
     /* Allocation-family functions may call each other through wrapped symbols.
@@ -118,13 +125,16 @@ static void heap_enter(unsigned kind, uintptr_t caller)
                 __atomic_load_n(&heap_wait_reports, __ATOMIC_RELAXED) < 16) {
                 unsigned n = __atomic_add_fetch(&heap_wait_reports, 1, __ATOMIC_RELAXED);
                 if (n <= 16) {
-                    static const char *const names[]={"n","waiter","owner","epoch","kind","caller","wait_kind","wait_caller","owner2","epoch2"};
+                    static const char *const names[]={"n","waiter","owner","epoch","kind","caller","wait_kind","wait_caller","owner2","epoch2","path","size","tid"};
                     const uint64_t values[]={n,self,__atomic_load_n(&owner,__ATOMIC_ACQUIRE),
                         __atomic_load_n(&heap_owner_epoch,__ATOMIC_RELAXED),
                         __atomic_load_n(&heap_owner_kind,__ATOMIC_RELAXED),
                         __atomic_load_n(&heap_owner_caller,__ATOMIC_RELAXED),kind,caller,
                         __atomic_load_n(&owner,__ATOMIC_ACQUIRE),
-                        __atomic_load_n(&heap_owner_epoch,__ATOMIC_RELAXED)};
+                        __atomic_load_n(&heap_owner_epoch,__ATOMIC_RELAXED),
+                        __atomic_load_n(&heap_owner_path,__ATOMIC_RELAXED),
+                        __atomic_load_n(&heap_owner_size,__ATOMIC_RELAXED),
+                        (unsigned)__atomic_load_n(&heap_owner_tid,__ATOMIC_RELAXED)};
                     heap_line("PWHEAP lock_wait v=1",names,values,sizeof(values)/sizeof(values[0]));
                 }
             }
@@ -135,6 +145,9 @@ static void heap_enter(unsigned kind, uintptr_t caller)
 #ifdef PW_HK_IRP_TRACE
     __atomic_store_n(&heap_owner_caller,caller,__ATOMIC_RELAXED);
     __atomic_store_n(&heap_owner_kind,kind,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_owner_size,requested,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_owner_tid,pthread_getthreadid_np(),__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_owner_path,1,__ATOMIC_RELAXED);
     __atomic_add_fetch(&heap_owner_epoch,1,__ATOMIC_RELAXED);
 #endif
     depth = 1;
@@ -149,7 +162,7 @@ static void heap_leave(void)
 
 #define HEAP_RETURN(type, expression, failure, kind, size, count, block) do { \
     int heap_errno = errno; \
-    heap_enter(kind,(uintptr_t)__builtin_return_address(0)); \
+    heap_enter(kind,(uintptr_t)__builtin_return_address(0),size); \
     errno = heap_errno; \
     type result = (expression); \
     heap_errno = errno; \
@@ -180,7 +193,7 @@ void __wrap_free(void *ptr)
     int trace_stage = pw_irp_heap_trace(111) ? 112 : pw_irp_heap_trace(130) ? 131 : 0;
     if (trace_stage) __atomic_store_n(&pw_irp_stage, trace_stage, __ATOMIC_RELAXED);
 #endif
-    heap_enter(8,(uintptr_t)__builtin_return_address(0));
+    heap_enter(8,(uintptr_t)__builtin_return_address(0),0);
 #ifdef PW_HK_IRP_TRACE
     if (trace_stage) __atomic_store_n(&pw_irp_stage, trace_stage + 1, __ATOMIC_RELAXED);
 #endif
@@ -241,7 +254,13 @@ static void heap_direct_line(size_t size, int error, int rc, uintptr_t ptr, uint
 }
 void *__wrap___mmap(void *addr, size_t len, int prot, int flags, int fd, long off)
 {
+#ifdef PW_HK_IRP_TRACE
+    heap_path(10);
+#endif
     void *result = __real___mmap(addr, len, prot, flags, fd, off);
+#ifdef PW_HK_IRP_TRACE
+    heap_path(11);
+#endif
     int error = errno;
     size_t size = (len + HEAP_DIRECT_PAGE - 1) & ~(size_t)(HEAP_DIRECT_PAGE - 1);
     long offset = 0;
@@ -250,11 +269,20 @@ void *__wrap___mmap(void *addr, size_t len, int prot, int flags, int fd, long of
 
     if (result != (void *)-1 || addr || fd != -1 || !(flags & HEAP_MAP_ANONYMOUS) ||
         (error != EINVAL && error != ENOMEM) || !len || size < len) return result;
+#ifdef PW_HK_IRP_TRACE
+    heap_path(12);
+#endif
     heap_direct_enter();
+#ifdef PW_HK_IRP_TRACE
+    heap_path(13);
+#endif
     if (heap_direct_count == HEAP_DIRECT_MAX) rc = -1;
     else if (!(rc = sceKernelAllocateDirectMemory(0, (long)sceKernelGetDirectMemorySize(), size, HEAP_DIRECT_PAGE,
                                                   0 /* WB_ONION */, &offset)))
     {
+#ifdef PW_HK_IRP_TRACE
+        heap_path(16);
+#endif
         rc = sceKernelMapDirectMemory(&at, size, prot, 0, offset, HEAP_DIRECT_PAGE);
         if (rc) sceKernelReleaseDirectMemory(offset, size);
     }
@@ -272,17 +300,32 @@ void *__wrap___mmap(void *addr, size_t len, int prot, int flags, int fd, long of
         errno = error;
         return result;
     }
+#ifdef PW_HK_IRP_TRACE
+    heap_path(14);
+#endif
     memset(at, 0, size);  /* an anonymous map is zeroed; musl's calloc relies on it */
+#ifdef PW_HK_IRP_TRACE
+    heap_path(15);
+#endif
     errno = error;
     return at;
 }
 int __wrap___munmap(void *addr, size_t len)
 {
+#ifdef PW_HK_IRP_TRACE
+    heap_path(20);
+#endif
     struct heap_direct found = {0, 0, 0};
 
     if (__atomic_load_n(&heap_direct_count, __ATOMIC_RELAXED))
     {
+#ifdef PW_HK_IRP_TRACE
+        heap_path(21);
+#endif
         heap_direct_enter();
+#ifdef PW_HK_IRP_TRACE
+        heap_path(22);
+#endif
         for (unsigned i = 0; i < heap_direct_count; i++)
             if (heap_directs[i].base == (uintptr_t)addr)
             {
@@ -293,6 +336,9 @@ int __wrap___munmap(void *addr, size_t len)
             }
         heap_direct_leave();
     }
+#ifdef PW_HK_IRP_TRACE
+    heap_path(23);
+#endif
     if (!found.base) return __real___munmap(addr, len);
     int result = __real___munmap(addr, found.size);
     sceKernelReleaseDirectMemory(found.offset, found.size);
@@ -303,7 +349,7 @@ void pw_native_heap_report(void)
 {
     unsigned long long calls, recursion, contention;
     int heap_errno = errno;
-    heap_enter(9,(uintptr_t)__builtin_return_address(0));
+    heap_enter(9,(uintptr_t)__builtin_return_address(0),0);
     calls = operations;
     recursion = nested;
     contention = __atomic_load_n(&waits, __ATOMIC_RELAXED);
