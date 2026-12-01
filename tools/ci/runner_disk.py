@@ -34,9 +34,16 @@ def record(label, minimum_gib=0):
 
 
 def prepare():
-    if (sys.platform != 'linux' or os.environ.get('GITHUB_ACTIONS') != 'true' or
-            os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'):
-        raise ValueError('Cleanup is restricted to disposable GitHub-hosted Linux runners')
+    if sys.platform != 'linux' or os.environ.get('GITHUB_ACTIONS') != 'true':
+        raise ValueError('Runner preparation requires a Linux GitHub Actions job')
+    environment = os.environ.get('RUNNER_ENVIRONMENT')
+    if environment == 'self-hosted':
+        # Never delete preinstalled trees from a persistent cluster worker. Its
+        # workspace still needs the same minimum free-space budget as hosted CI.
+        record('self-hosted-runner', minimum_gib=25)
+        return
+    if environment != 'github-hosted':
+        raise ValueError('Unknown GitHub Actions runner environment: ' + repr(environment))
     record('before-runner-cleanup')
     for name in UNUSED_RUNNER_TREES:
         path = Path(name)

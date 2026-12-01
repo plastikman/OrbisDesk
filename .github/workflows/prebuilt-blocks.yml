@@ -62,8 +62,10 @@ jobs:
       fail-fast: false
       matrix:
         block: [graphics, wine]
-    runs-on: ubuntu-22.04
+    runs-on: orbisdesk-build
     timeout-minutes: 360
+    env:
+      ORBISDESK_NFS_CACHE: /orbis-cache/deps/orbisdesk
     permissions:
       contents: write
     steps:
@@ -71,6 +73,14 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Verify the cluster NFS cache mount
+        run: |
+          set -euo pipefail
+          test -d /orbis-cache/deps
+          mkdir -p "$ORBISDESK_NFS_CACHE"
+          probe="$ORBISDESK_NFS_CACHE/.write-check-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          : > "$probe"
+          rm "$probe"
       - name: Prepare the product runner (same setup as product builds)
         timeout-minutes: 30
         uses: ./.github/actions/product-runner

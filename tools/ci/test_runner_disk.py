@@ -22,12 +22,20 @@ spec.loader.exec_module(build_wine)
 
 
 class RunnerDiskTests(unittest.TestCase):
-    def test_cleanup_refuses_workstations_and_self_hosted_runners(self):
-        for env in ({}, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'self-hosted'}):
+    def test_cleanup_refuses_non_actions_jobs_and_unknown_runner_types(self):
+        for env in ({}, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'unknown'}):
             with patch.dict(os.environ, env, clear=True), patch.object(runner_disk.subprocess, 'run') as run:
                 with self.assertRaises(ValueError):
                     runner_disk.prepare()
                 run.assert_not_called()
+
+    def test_self_hosted_runner_checks_space_without_cleanup(self):
+        env = {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'self-hosted'}
+        with patch.dict(os.environ, env, clear=True), patch.object(runner_disk, 'record') as record, \
+                patch.object(runner_disk.subprocess, 'run') as run:
+            runner_disk.prepare()
+            record.assert_called_once_with('self-hosted-runner', minimum_gib=25)
+            run.assert_not_called()
 
     @unittest.skipUnless(sys.platform == 'linux', 'Hosted cleanup is Linux only')
     def test_cleanup_only_removes_allowlisted_unused_tools(self):

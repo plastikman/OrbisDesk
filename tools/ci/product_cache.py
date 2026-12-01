@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -20,6 +21,7 @@ from common import ROOT, RESULTS, phase, revision, sha, write_json
 
 BASE = ROOT / '.deps/product-cache'
 DOWNLOADS = ROOT / '.deps/product-downloads'
+NFS_CACHE_ENV = 'ORBISDESK_NFS_CACHE'
 INPUTS = RESULTS / 'product-cache-inputs.json'
 STATUS = RESULTS / 'product-cache-status.json'
 DOWNLOAD_STATUS = RESULTS / 'product-download-cache.json'
@@ -81,6 +83,8 @@ def product_download(spec, name):
     from bootstrap import download
     cached = DOWNLOADS / spec['sha256']
     unlinked_location(DOWNLOADS)
+    if not cached.exists():
+        restore_nfs_blob(spec['sha256'], cached)
     reused = cached.exists()
     if cached.exists() or cached.is_symlink():
         if cached.is_symlink() or not cached.is_file() or sha(cached) != spec['sha256']:
@@ -95,6 +99,7 @@ def product_download(spec, name):
     DOWNLOADS.mkdir(parents=True, exist_ok=True)
     if not cached.exists():
         shutil.copyfile(result, cached)
+    save_nfs_blob(cached, spec['sha256'])
     record = json.loads(DOWNLOAD_STATUS.read_text()) if DOWNLOAD_STATUS.exists() else {'files': {}}
     record['files'][spec['sha256']] = {'name': name, 'reused': reused}
     write_json(DOWNLOAD_STATUS, record)
@@ -174,6 +179,85 @@ def require_disk_space(path, payload_bytes, purpose):
     if free < payload_bytes + reserve:
         raise OSError(f'Insufficient disk to {purpose}: {free} bytes free; '
                       f'need {payload_bytes} bytes plus {reserve} bytes reserve')
+
+
+def nfs_cache_root():
+    """Return the configured private NFS cache root, if this is a local-runner job."""
+    value = os.environ.get(NFS_CACHE_ENV)
+    if not value:
+        return None
+    root = Path(value)
+    if not root.is_absolute() or root.is_symlink() or not root.is_dir():
+        raise ValueError(f'{NFS_CACHE_ENV} must name an existing, real mounted directory: {root}')
+    return root
+
+
+def nfs_blob_path(digest):
+    if not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise ValueError('Invalid NFS cache digest')
+    root = nfs_cache_root()
+    if root is None:
+        return None
+    blobs = root / 'sha256'
+    if blobs.is_symlink():
+        raise ValueError('NFS cache blob directory must not be a symlink')
+    blobs.mkdir(exist_ok=True)
+    return blobs / digest
+
+
+def _valid_blob(path, digest, expected_size=None):
+    return (path is not None and not path.is_symlink() and path.is_file() and
+            (expected_size is None or path.stat().st_size == expected_size) and sha(path) == digest)
+
+
+def restore_nfs_blob(digest, destination, expected_size=None):
+    """Copy a hash-addressed NFS blob into the disposable job workspace after verifying it."""
+    source = nfs_blob_path(digest)
+    if source is None or not source.exists():
+        return False
+    if not _valid_blob(source, digest, expected_size):
+        print('Ignoring invalid NFS cache blob: ' + str(source), flush=True)
+        return False
+    _atomic_copy(source, Path(destination), digest, expected_size)
+    print('Verified NFS cache hit: ' + digest, flush=True)
+    return True
+
+
+def save_nfs_blob(source, digest, expected_size=None):
+    """Atomically seed the NFS cache with an already hash-verified artifact."""
+    destination = nfs_blob_path(digest)
+    if destination is None:
+        return False
+    source = Path(source)
+    if not _valid_blob(source, digest, expected_size):
+        raise ValueError('Refusing to seed NFS cache from an unverified artifact: ' + str(source))
+    if _valid_blob(destination, digest, expected_size):
+        return False
+    if destination.is_symlink():
+        raise ValueError('Refusing to replace a symlink in the NFS cache: ' + str(destination))
+    _atomic_copy(source, destination, digest, expected_size)
+    print('Seeded NFS cache: ' + digest, flush=True)
+    return True
+
+
+def _atomic_copy(source, destination, digest, expected_size=None):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.is_symlink():
+        raise ValueError('Refusing to replace a symlink cache destination: ' + str(destination))
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix='.orbisdesk-cache-', dir=destination.parent,
+                                         delete=False) as target, Path(source).open('rb') as stream:
+            temporary = Path(target.name)
+            shutil.copyfileobj(stream, target, 1024 * 1024)
+            target.flush()
+            os.fsync(target.fileno())
+        if not _valid_blob(temporary, digest, expected_size):
+            raise ValueError('Copied NFS cache artifact failed hash/size verification: ' + str(source))
+        os.replace(temporary, destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def seal(bundle, key_record, destinations, permitted_links, exclude=None):
