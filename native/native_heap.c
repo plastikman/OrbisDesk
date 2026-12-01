@@ -32,6 +32,9 @@ static uintptr_t heap_owner_caller;
 static unsigned heap_owner_kind, heap_owner_epoch, heap_wait_reports, heap_owner_path;
 static size_t heap_owner_size;
 static int heap_owner_tid;
+static unsigned heap_allocator_waits;
+static uintptr_t heap_allocator_wait_addr;
+static unsigned heap_allocator_wait_lock, heap_allocator_wait_word, heap_allocator_wait_tid;
 extern int pthread_getthreadid_np(void);
 static void heap_path(unsigned path) {
     if (__atomic_load_n(&owner,__ATOMIC_ACQUIRE)==(uintptr_t)scePthreadSelf())
@@ -125,7 +128,7 @@ static void heap_enter(unsigned kind, uintptr_t caller, size_t requested)
                 __atomic_load_n(&heap_wait_reports, __ATOMIC_RELAXED) < 16) {
                 unsigned n = __atomic_add_fetch(&heap_wait_reports, 1, __ATOMIC_RELAXED);
                 if (n <= 16) {
-                    static const char *const names[]={"n","waiter","owner","epoch","kind","caller","wait_kind","wait_caller","owner2","epoch2","path","size","tid"};
+                    static const char *const names[]={"n","waiter","owner","epoch","kind","caller","wait_kind","wait_caller","owner2","epoch2","path","size","tid","alloc_waits","alloc_addr","alloc_lock","alloc_word","alloc_tid"};
                     const uint64_t values[]={n,self,__atomic_load_n(&owner,__ATOMIC_ACQUIRE),
                         __atomic_load_n(&heap_owner_epoch,__ATOMIC_RELAXED),
                         __atomic_load_n(&heap_owner_kind,__ATOMIC_RELAXED),
@@ -134,7 +137,12 @@ static void heap_enter(unsigned kind, uintptr_t caller, size_t requested)
                         __atomic_load_n(&heap_owner_epoch,__ATOMIC_RELAXED),
                         __atomic_load_n(&heap_owner_path,__ATOMIC_RELAXED),
                         __atomic_load_n(&heap_owner_size,__ATOMIC_RELAXED),
-                        (unsigned)__atomic_load_n(&heap_owner_tid,__ATOMIC_RELAXED)};
+                        (unsigned)__atomic_load_n(&heap_owner_tid,__ATOMIC_RELAXED),
+                        __atomic_load_n(&heap_allocator_waits,__ATOMIC_RELAXED),
+                        __atomic_load_n(&heap_allocator_wait_addr,__ATOMIC_RELAXED),
+                        __atomic_load_n(&heap_allocator_wait_lock,__ATOMIC_RELAXED),
+                        __atomic_load_n(&heap_allocator_wait_word,__ATOMIC_RELAXED),
+                        __atomic_load_n(&heap_allocator_wait_tid,__ATOMIC_RELAXED)};
                     heap_line("PWHEAP lock_wait v=1",names,values,sizeof(values)/sizeof(values[0]));
                 }
             }
@@ -147,6 +155,11 @@ static void heap_enter(unsigned kind, uintptr_t caller, size_t requested)
     __atomic_store_n(&heap_owner_kind,kind,__ATOMIC_RELAXED);
     __atomic_store_n(&heap_owner_size,requested,__ATOMIC_RELAXED);
     __atomic_store_n(&heap_owner_tid,pthread_getthreadid_np(),__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_allocator_wait_addr,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_allocator_wait_lock,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_allocator_wait_word,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_allocator_wait_tid,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_allocator_waits,0,__ATOMIC_RELAXED);
     __atomic_store_n(&heap_owner_path,1,__ATOMIC_RELAXED);
     __atomic_add_fetch(&heap_owner_epoch,1,__ATOMIC_RELAXED);
 #endif
@@ -185,6 +198,30 @@ int __wrap_posix_memalign(void **ptr, size_t alignment, size_t size)
 {
     HEAP_RETURN(int, __real_posix_memalign(ptr, alignment, size),result==ENOMEM,7,size,alignment,result?NULL:*ptr);
 }
+
+/* W303 HK follow-up: musl's SDK __wait is a one-instruction return. Its small-bin
+ * lock retry loop can therefore spin without yielding. Keep the real call and
+ * sample the lock operands only in the diagnostic build. The outer heap owner
+ * and path identify whether the stuck allocation reached this wait point; these
+ * fields are read later by a blocked allocator thread using raw logging. */
+#ifdef PW_HEAP_WAIT_TRACE
+extern void __real___wait(volatile int *, volatile int *, int, int);
+void __wrap___wait(volatile int *lock, volatile int *waiters, int value, int priv)
+{
+#ifdef PW_HK_IRP_TRACE
+    heap_path(30);
+    __atomic_store_n(&heap_allocator_wait_addr,(uintptr_t)lock,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_allocator_wait_lock,(unsigned)__atomic_load_n(lock,__ATOMIC_RELAXED),__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_allocator_wait_word,(unsigned)__atomic_load_n(waiters,__ATOMIC_RELAXED),__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_allocator_wait_tid,(unsigned)pthread_getthreadid_np(),__ATOMIC_RELAXED);
+    __atomic_add_fetch(&heap_allocator_waits,1,__ATOMIC_RELAXED);
+#endif
+    __real___wait(lock,waiters,value,priv);
+#ifdef PW_HK_IRP_TRACE
+    heap_path(31);
+#endif
+}
+#endif
 
 void __wrap_free(void *ptr)
 {

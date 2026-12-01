@@ -67,7 +67,7 @@ wrapper=work/'wine_hardware.o';run([*flags,'-DPW_MANGOHUD_LAYER_ENABLED='+str(in
     '-DHW_VERSION="'+args.app_version+'"',
     '-I'+str(ROOT/'native'),'-c',ROOT/'native/wine_hardware.c','-o',wrapper])
 heap=work/'native_heap.o';heap_flags=[*flags]
-if args.hk_irp_trace:heap_flags.append('-DPW_HK_IRP_TRACE')
+if args.hk_irp_trace:heap_flags.extend(('-DPW_HK_IRP_TRACE','-DPW_HEAP_WAIT_TRACE'))
 run([*heap_flags,'-c',ROOT/'native/native_heap.c','-o',heap])
 telemetry=work/'telemetry.o';run([*flags,'-I'+str(ROOT/'platform/ps4'),'-c',ROOT/'native/telemetry.c','-o',telemetry])
 # W135: the 32-bit compatibility-mode probe (phase 5)
@@ -184,6 +184,7 @@ command=[str(ROOT/audio_build['objects']['virtual']['object']) if arg==virtual_o
 # when the flexible pool refuses a map (EINVAL); only malloc.lo, expand_heap.lo and libc's file maps reference them
 heap_entries=('malloc','calloc','realloc','free','memalign','__memalign','aligned_alloc','posix_memalign','__mmap','__munmap')
 command[1:1]=[str(heap),*('--wrap='+name for name in heap_entries)]
+if args.hk_irp_trace:command[1:1]=['--wrap=__wait']
 # W188: socket options through platform/ps4/pw_wine_sockopt.c (this link only), which turns the SDK's Linux numbers
 # for the TCP, IP and IPv6 levels into the kernel's FreeBSD ones (TCP_KEEPIDLE was TCP_NOPUSH).
 sockopt=work/'pw_wine_sockopt.o';run([*flags,'-c',ROOT/'platform/ps4/pw_wine_sockopt.c','-o',sockopt])
@@ -1686,6 +1687,10 @@ manifest['reload_diagnostics']={'wine_debug':'warn+module,trace+seh,trace+loaddl
 manifest['native_heap']={'policy':'serialize SDK allocation family using a libkernel-thread-owned recursive lock',
     'entries':list(heap_entries),'allocator_replaced':False,'physical_validation':'pending'}
 manifest['source_hashes']['native/native_heap.c']=sha(ROOT/'native/native_heap.c')
+if args.hk_irp_trace:
+    manifest['native_heap']['allocator_wait_trace']={'symbol':'__wait','path_markers':[30,31],
+        'records':'bounded PWHEAP lock_wait records sample the musl lock address and words while another allocator waits',
+        'sdk___wait':'original call preserved'}
 manifest['experiment']={'kind':'DOSBox Pure interpreted PE64 guest with GDI and native AudioOut','baseline':'W111',
     'mangohud_enabled':mangohud_enabled,'expected_runtime_differences':['explorer.exe','doshost.exe','dosbox_pure_libretro.dll','DOS license and source archive'],
     'not_a_validated_fix':True}
