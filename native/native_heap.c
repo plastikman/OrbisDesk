@@ -12,6 +12,11 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef PW_HK_IRP_TRACE
+#include <pthread.h>
+#include <signal.h>
+#include "pw_wine_context.h"
+#endif
 
 extern void *scePthreadSelf(void);
 extern int sceKernelUsleep(unsigned int usec);
@@ -35,6 +40,11 @@ static int heap_owner_tid;
 static unsigned heap_allocator_waits;
 static uintptr_t heap_allocator_wait_addr;
 static unsigned heap_allocator_wait_lock, heap_allocator_wait_word, heap_allocator_wait_tid;
+static struct sigaction heap_owner_pc_previous;
+static unsigned heap_owner_pc_installed;
+static unsigned heap_owner_pc_requests;
+static unsigned heap_owner_pc_sequence;
+static uintptr_t heap_owner_pc_target;
 extern int pthread_getthreadid_np(void);
 static void heap_path(unsigned path) {
     if (__atomic_load_n(&owner,__ATOMIC_ACQUIRE)==(uintptr_t)scePthreadSelf())
@@ -82,6 +92,74 @@ static void heap_line(const char *prefix,const char *const *names,const uint64_t
     line[n++]='\n';
     pw_native_syscall_at(pw_native_raw_syscall,4,pw_native_log_fd,(long)line,(long)n);
 }
+#ifdef PW_HK_IRP_TRACE
+/* SIGURG is not used by Wine's PS4 signal adapter. Install only if no other
+ * component owns it, then signal the stalled allocator owner directly. The
+ * handler logs the interrupted context with a raw write and resumes the owner. */
+static void heap_owner_pc_handler(int signal,siginfo_t *info,void *raw)
+{
+    int saved_errno=errno;
+    uintptr_t target=__atomic_load_n(&heap_owner_pc_target,__ATOMIC_RELAXED);
+    unsigned sequence=__atomic_load_n(&heap_owner_pc_sequence,__ATOMIC_RELAXED);
+    if(sequence && target==(uintptr_t)scePthreadSelf()) {
+        const PwOrbisMcontext *mc=&((const PwOrbisUcontext *)raw)->uc_mcontext;
+        static const char *const names[]={"n","owner","epoch","tid","rip","rsp","rbp","rax","rbx","rcx","rdx","rsi","rdi","r8","r9","r10","r11","r12","r13","r14","r15","signal","code"};
+        const uint64_t values[]={sequence,target,__atomic_load_n(&heap_owner_epoch,__ATOMIC_RELAXED),
+            (unsigned)__atomic_load_n(&heap_owner_tid,__ATOMIC_RELAXED),mc->mc_rip,mc->mc_rsp,mc->mc_rbp,
+            mc->mc_rax,mc->mc_rbx,mc->mc_rcx,mc->mc_rdx,mc->mc_rsi,mc->mc_rdi,mc->mc_r8,mc->mc_r9,
+            mc->mc_r10,mc->mc_r11,mc->mc_r12,mc->mc_r13,mc->mc_r14,mc->mc_r15,(unsigned)signal,
+            info?(unsigned)info->si_code:0};
+        heap_line("PWHEAP owner_pc v=1",names,values,sizeof(values)/sizeof(values[0]));
+        __atomic_store_n(&heap_owner_pc_sequence,0,__ATOMIC_RELAXED);
+        errno=saved_errno;
+        return;
+    }
+    if(heap_owner_pc_previous.sa_handler==SIG_DFL || heap_owner_pc_previous.sa_handler==SIG_IGN) {
+        errno=saved_errno;
+        return;
+    }
+    if(heap_owner_pc_previous.sa_flags&SA_SIGINFO) {
+        if(heap_owner_pc_previous.sa_sigaction) heap_owner_pc_previous.sa_sigaction(signal,info,raw);
+    } else if(heap_owner_pc_previous.sa_handler!=SIG_DFL &&
+              heap_owner_pc_previous.sa_handler!=SIG_IGN && heap_owner_pc_previous.sa_handler) {
+        heap_owner_pc_previous.sa_handler(signal);
+    }
+}
+
+static void heap_owner_pc_setup(void)
+{
+    static const char *const names[]={"signal","status","previous_flags"};
+    struct sigaction action;
+    unsigned status=0;
+    memset(&action,0,sizeof(action));
+    if(sigaction(SIGURG,NULL,&heap_owner_pc_previous)) status=1;
+    else if(heap_owner_pc_previous.sa_handler!=SIG_DFL && heap_owner_pc_previous.sa_handler!=SIG_IGN) status=2;
+    else {
+        action.sa_sigaction=heap_owner_pc_handler;
+        action.sa_flags=SA_SIGINFO|SA_RESTART;
+        sigemptyset(&action.sa_mask);
+        if(sigaction(SIGURG,&action,NULL)) status=3;
+        else heap_owner_pc_installed=1;
+    }
+    const uint64_t values[]={SIGURG,status,(unsigned)heap_owner_pc_previous.sa_flags};
+    heap_line("PWHEAP owner_pc_setup v=1",names,values,sizeof(values)/sizeof(values[0]));
+}
+
+static void heap_owner_pc_request(void)
+{
+    static const char *const names[]={"n","owner","epoch","tid","signal","rc"};
+    uintptr_t target=__atomic_load_n(&owner,__ATOMIC_ACQUIRE);
+    if(!heap_owner_pc_installed || !target) return;
+    unsigned sequence=__atomic_add_fetch(&heap_owner_pc_requests,1,__ATOMIC_RELAXED);
+    if(sequence>3) return;
+    __atomic_store_n(&heap_owner_pc_target,target,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_owner_pc_sequence,sequence,__ATOMIC_RELAXED);
+    int rc=pthread_kill((pthread_t)target,SIGURG);
+    const uint64_t values[]={sequence,target,__atomic_load_n(&heap_owner_epoch,__ATOMIC_RELAXED),
+        (unsigned)__atomic_load_n(&heap_owner_tid,__ATOMIC_RELAXED),SIGURG,(unsigned)rc};
+    heap_line("PWHEAP owner_pc_request v=1",names,values,sizeof(values)/sizeof(values[0]));
+}
+#endif
 static void heap_failure(uint64_t kind,size_t size,size_t count,int error,uintptr_t caller)
 {
     static const char *const names[]={"n","kind","size","count","errno","caller"};
@@ -144,6 +222,7 @@ static void heap_enter(unsigned kind, uintptr_t caller, size_t requested)
                         __atomic_load_n(&heap_allocator_wait_word,__ATOMIC_RELAXED),
                         __atomic_load_n(&heap_allocator_wait_tid,__ATOMIC_RELAXED)};
                     heap_line("PWHEAP lock_wait v=1",names,values,sizeof(values)/sizeof(values[0]));
+                    if(n<=3) heap_owner_pc_request();
                 }
             }
         }
@@ -162,6 +241,9 @@ static void heap_enter(unsigned kind, uintptr_t caller, size_t requested)
     __atomic_store_n(&heap_allocator_waits,0,__ATOMIC_RELAXED);
     __atomic_store_n(&heap_owner_path,1,__ATOMIC_RELAXED);
     __atomic_add_fetch(&heap_owner_epoch,1,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_owner_pc_sequence,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_owner_pc_target,0,__ATOMIC_RELAXED);
+    __atomic_store_n(&heap_owner_pc_requests,0,__ATOMIC_RELAXED);
 #endif
     depth = 1;
     ++operations;
@@ -386,6 +468,9 @@ void pw_native_heap_report(void)
 {
     unsigned long long calls, recursion, contention;
     int heap_errno = errno;
+#ifdef PW_HK_IRP_TRACE
+    heap_owner_pc_setup();
+#endif
     heap_enter(9,(uintptr_t)__builtin_return_address(0),0);
     calls = operations;
     recursion = nested;

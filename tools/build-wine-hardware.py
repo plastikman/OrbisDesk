@@ -67,7 +67,7 @@ wrapper=work/'wine_hardware.o';run([*flags,'-DPW_MANGOHUD_LAYER_ENABLED='+str(in
     '-DHW_VERSION="'+args.app_version+'"',
     '-I'+str(ROOT/'native'),'-c',ROOT/'native/wine_hardware.c','-o',wrapper])
 heap=work/'native_heap.o';heap_flags=[*flags]
-if args.hk_irp_trace:heap_flags.extend(('-DPW_HK_IRP_TRACE','-DPW_HEAP_WAIT_TRACE'))
+if args.hk_irp_trace:heap_flags.extend(('-DPW_HK_IRP_TRACE','-DPW_HEAP_WAIT_TRACE','-I'+str(ROOT/'platform/ps4')))
 run([*heap_flags,'-c',ROOT/'native/native_heap.c','-o',heap])
 telemetry=work/'telemetry.o';run([*flags,'-I'+str(ROOT/'platform/ps4'),'-c',ROOT/'native/telemetry.c','-o',telemetry])
 # W135: the 32-bit compatibility-mode probe (phase 5)
@@ -1690,7 +1690,10 @@ manifest['source_hashes']['native/native_heap.c']=sha(ROOT/'native/native_heap.c
 if args.hk_irp_trace:
     manifest['native_heap']['allocator_wait_trace']={'symbol':'__wait','path_markers':[30,31],
         'records':'bounded PWHEAP lock_wait records sample the musl lock address and words while another allocator waits',
-        'sdk___wait':'original call preserved'}
+        'sdk___wait':'original call preserved',
+        'owner_pc_signal':{'signal':'SIGURG','target':'stable allocator owner pthread handle',
+            'samples_per_owner_max':3,'records':'raw RIP/RSP/RBP and general registers; previous signal action must be default or ignored',
+            'handler':'returns to the interrupted instruction; no allocator or stdio calls'}}
 manifest['experiment']={'kind':'DOSBox Pure interpreted PE64 guest with GDI and native AudioOut','baseline':'W111',
     'mangohud_enabled':mangohud_enabled,'expected_runtime_differences':['explorer.exe','doshost.exe','dosbox_pure_libretro.dll','DOS license and source archive'],
     'not_a_validated_fix':True}
