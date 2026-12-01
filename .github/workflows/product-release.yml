@@ -161,6 +161,7 @@ jobs:
             build/**/build.log
             build/**/configure.log
             build/**/package.log
+            build/wine-hardware-w303/wine.elf
             build/wine-boot/*.log
             build/wine-boot/*.json
             build/wine-server/*.log

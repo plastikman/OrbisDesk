@@ -45,6 +45,8 @@ static unsigned heap_owner_pc_installed;
 static unsigned heap_owner_pc_requests;
 static unsigned heap_owner_pc_sequence;
 static uintptr_t heap_owner_pc_target;
+static unsigned heap_owner_pc_setup_status, heap_owner_pc_setup_signal, heap_owner_pc_setup_flags;
+static unsigned heap_owner_pc_setup_reported;
 extern int pthread_getthreadid_np(void);
 static void heap_path(unsigned path) {
     if (__atomic_load_n(&owner,__ATOMIC_ACQUIRE)==(uintptr_t)scePthreadSelf())
@@ -80,6 +82,13 @@ extern long pw_native_syscall_at(uintptr_t,long,long,long,long);
 static unsigned allocation_failures;
 static void heap_line(const char *prefix,const char *const *names,const uint64_t *values,unsigned count)
 {
+    /* The launcher calls pw_native_heap_report() before Wine's native-signal
+     * bring-up discovers and stores pw_native_raw_syscall. Early setup records
+     * therefore have no raw write entry yet. pw_native_syscall_at() calls that
+     * entry directly, so passing zero faults at RIP=0 (the W303 04.59 startup
+     * crash, immediately after the Vulkan probe). Drop only the premature
+     * diagnostic; later stall records run after the syscall entry is proven. */
+    if(pw_native_log_fd<0 || !pw_native_raw_syscall) return;
     static const char digits[]="0123456789abcdef";
     char line[768];unsigned n=0;
     for(unsigned i=0;prefix[i];i++)line[n++]=prefix[i];
@@ -126,9 +135,17 @@ static void heap_owner_pc_handler(int signal,siginfo_t *info,void *raw)
     }
 }
 
-static void heap_owner_pc_setup(void)
+static void heap_owner_pc_report_setup(void)
 {
     static const char *const names[]={"signal","status","previous_flags"};
+    if(pw_native_log_fd<0 || !pw_native_raw_syscall ||
+       __atomic_exchange_n(&heap_owner_pc_setup_reported,1,__ATOMIC_RELAXED)) return;
+    const uint64_t values[]={heap_owner_pc_setup_signal,heap_owner_pc_setup_status,heap_owner_pc_setup_flags};
+    heap_line("PWHEAP owner_pc_setup v=1",names,values,sizeof(values)/sizeof(values[0]));
+}
+
+static void heap_owner_pc_setup(void)
+{
     struct sigaction action;
     unsigned status=0;
     memset(&action,0,sizeof(action));
@@ -141,13 +158,17 @@ static void heap_owner_pc_setup(void)
         if(sigaction(SIGURG,&action,NULL)) status=3;
         else heap_owner_pc_installed=1;
     }
-    const uint64_t values[]={SIGURG,status,(unsigned)heap_owner_pc_previous.sa_flags};
-    heap_line("PWHEAP owner_pc_setup v=1",names,values,sizeof(values)/sizeof(values[0]));
+    heap_owner_pc_setup_signal=SIGURG;
+    heap_owner_pc_setup_status=status;
+    heap_owner_pc_setup_flags=(unsigned)heap_owner_pc_previous.sa_flags;
+    heap_owner_pc_report_setup();
 }
 
 static void heap_owner_pc_request(void)
 {
     static const char *const names[]={"n","owner","epoch","tid","signal","rc"};
+    if(pw_native_log_fd<0 || !pw_native_raw_syscall) return;
+    heap_owner_pc_report_setup();
     uintptr_t target=__atomic_load_n(&owner,__ATOMIC_ACQUIRE);
     if(!heap_owner_pc_installed || !target) return;
     unsigned sequence=__atomic_add_fetch(&heap_owner_pc_requests,1,__ATOMIC_RELAXED);
