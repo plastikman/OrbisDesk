@@ -25,28 +25,195 @@ bool ScanImport(ImportFolder& game, const std::string& rel, unsigned depth) {
   }
   closedir(dir); return ok;
 }
-bool CopyImport(const ImportFolder& game, const std::string& dest) {
-  if (mkdir(dest.c_str(), 0777)) return false;
-  for (const auto& d : game.dirs) if (mkdir((dest + "/" + d).c_str(), 0777)) return false;
-  std::vector<char> buffer(262144);
-  for (const auto& file : game.files) {
-    int in = open((game.root + "/" + file.relative).c_str(), O_RDONLY | O_NOFOLLOW);
-    if (in < 0) return false;
+struct ImportCopyFailure { std::string step, path; int error = 0; };
+void ImportCopyFail(ImportCopyFailure* failure, const char* step, const std::string& path, int error = errno) {
+  if (!failure) return;
+  failure->step = step;
+  failure->path = path;
+  failure->error = error ? error : EIO;
+}
+
+bool SamePrefix(const std::string& source, const std::string& target, std::uint64_t length,
+                std::vector<char>* a, std::vector<char>* b, ImportCopyFailure* failure) {
+  int in = open(source.c_str(), O_RDONLY | O_NOFOLLOW);
+  if (in < 0) { ImportCopyFail(failure, "open source", source); return false; }
+  int out = open(target.c_str(), O_RDONLY | O_NOFOLLOW);
+  if (out < 0) { int error=errno; close(in); ImportCopyFail(failure, "open partial copy", target, error); return false; }
+  std::uint64_t left=length;
+  bool same=true;
+  while (left) {
+    const size_t want=static_cast<size_t>(std::min<std::uint64_t>(left,a->size()));
+    ssize_t n;
+    do { n=read(in,a->data(),want); } while(n<0&&errno==EINTR);
+    if(n<=0) { ImportCopyFail(failure,"read source",source,n<0?errno:EIO); same=false; break; }
+    size_t got=0;
+    while(got<static_cast<size_t>(n)) {
+      ssize_t r;
+      do { r=read(out,b->data()+got,static_cast<size_t>(n)-got); } while(r<0&&errno==EINTR);
+      if(r<=0) { ImportCopyFail(failure,"read partial copy",target,r<0?errno:EIO); same=false; break; }
+      got+=static_cast<size_t>(r);
+    }
+    if(!same)break;
+    if(std::memcmp(a->data(),b->data(),static_cast<size_t>(n))) {
+      ImportCopyFail(failure,"verify partial copy",target,EILSEQ); same=false; break;
+    }
+    left-=static_cast<size_t>(n);
+  }
+  const int in_error=close(in),out_error=close(out);
+  if(same&&in_error) { ImportCopyFail(failure,"close source",source); same=false; }
+  if(same&&out_error) { ImportCopyFail(failure,"close partial copy",target); same=false; }
+  return same;
+}
+
+bool CheckPartialTree(const ImportFolder& game, const std::string& dest, const std::string& rel,
+                      const std::map<std::string,std::uint64_t>& files, const std::set<std::string>& dirs,
+                      std::vector<char>* a, std::vector<char>* b, ImportCopyFailure* failure) {
+  const std::string path=rel.empty()?dest:dest+"/"+rel;
+  DIR* dir=opendir(path.c_str());
+  if(!dir) { ImportCopyFail(failure,"open existing destination",rel.empty()?dest:rel); return false; }
+  bool ok=true;
+  for(;;) {
+    errno=0; dirent* entry=readdir(dir);
+    if(!entry) { if(errno) { ImportCopyFail(failure,"read existing destination",rel.empty()?dest:rel); ok=false; } break; }
+    const std::string name=entry->d_name;
+    if(name=="."||name=="..")continue;
+    const std::string child=rel.empty()?name:rel+"/"+name;
+    struct stat st{};
+    if(lstat((dest+"/"+child).c_str(),&st)) { ImportCopyFail(failure,"inspect existing destination",child); ok=false; break; }
+    if(S_ISDIR(st.st_mode)) {
+      if(!dirs.count(child)) { ImportCopyFail(failure,"unexpected destination folder",child,EEXIST); ok=false; break; }
+      if(!CheckPartialTree(game,dest,child,files,dirs,a,b,failure)) { ok=false; break; }
+    } else if(S_ISREG(st.st_mode)) {
+      auto known=files.find(child);
+      if(known==files.end()||st.st_size<0||static_cast<std::uint64_t>(st.st_size)>known->second) {
+        ImportCopyFail(failure,"unexpected destination file",child,EEXIST); ok=false; break;
+      }
+      const std::string source=game.root+"/"+child;
+      if(!SamePrefix(source,dest+"/"+child,static_cast<std::uint64_t>(st.st_size),a,b,failure)) { ok=false; break; }
+    } else { ImportCopyFail(failure,"unsupported destination entry",child,EEXIST); ok=false; break; }
+  }
+  closedir(dir);
+  return ok;
+}
+
+bool ReadCopyState(const std::string& path, std::string* contents, bool* exists, ImportCopyFailure* failure) {
+  *exists=false; contents->clear();
+  int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW);
+  if(fd<0) { if(errno==ENOENT)return true; ImportCopyFail(failure,"open copy state",path); return false; }
+  *exists=true;
+  char buffer[512];
+  for(;;) {
+    ssize_t n; do { n=read(fd,buffer,sizeof(buffer)); } while(n<0&&errno==EINTR);
+    if(n<0) { ImportCopyFail(failure,"read copy state",path); close(fd); return false; }
+    if(!n)break;
+    if(contents->size()+static_cast<size_t>(n)>sizeof(buffer)) { ImportCopyFail(failure,"read copy state",path,EFBIG); close(fd); return false; }
+    contents->append(buffer,static_cast<size_t>(n));
+  }
+  if(close(fd)) { ImportCopyFail(failure,"close copy state",path); return false; }
+  return true;
+}
+
+bool WriteCopyState(const std::string& path, const std::string& contents, bool replace_partial,
+                    ImportCopyFailure* failure) {
+  int fd=open(path.c_str(),O_WRONLY|O_CREAT|(replace_partial?O_TRUNC:O_EXCL)|O_NOFOLLOW,0600);
+  if(fd<0) { ImportCopyFail(failure,"create copy state",path); return false; }
+  size_t done=0;
+  while(done<contents.size()) {
+    ssize_t n; do { n=write(fd,contents.data()+done,contents.size()-done); } while(n<0&&errno==EINTR);
+    if(n<=0) { ImportCopyFail(failure,"write copy state",path,n<0?errno:EIO); close(fd); return false; }
+    done+=static_cast<size_t>(n);
+  }
+  if(fsync(fd)) { ImportCopyFail(failure,"sync copy state",path); close(fd); return false; }
+  if(close(fd)) { ImportCopyFail(failure,"close copy state",path); return false; }
+  return true;
+}
+
+bool PrepareCopyDestination(const ImportFolder& game, const std::string& dest,
+                            const std::map<std::string,std::uint64_t>& files,
+                            const std::set<std::string>& dirs, std::vector<char>* a, std::vector<char>* b,
+                            std::string* state_path, ImportCopyFailure* failure) {
+  struct stat st{};
+  if(lstat(dest.c_str(),&st)) {
+    if(errno!=ENOENT) { ImportCopyFail(failure,"inspect destination",dest); return false; }
+    if(mkdir(dest.c_str(),0777)) { ImportCopyFail(failure,"create destination",dest); return false; }
+  } else if(!S_ISDIR(st.st_mode)) { ImportCopyFail(failure,"destination is not a folder",dest,EEXIST); return false; }
+
+  *state_path=dest+".orbisdesk-import-state";
+  const std::string expected="OrbisDesk import state v1\n"+game.root+"\n";
+  std::string recorded; bool exists=false;
+  if(!ReadCopyState(*state_path,&recorded,&exists,failure))return false;
+  if(exists&&recorded==expected)return true;
+  if(exists&&(recorded.size()>expected.size()||expected.compare(0,recorded.size(),recorded)!=0)) {
+    ImportCopyFail(failure,"copy state belongs to another source",*state_path,EEXIST); return false;
+  }
+  // Older builds copied directly into the final folder and left no ownership marker.
+  // Accept only an exact source-tree subset; this safely migrates interrupted copies.
+  if(!CheckPartialTree(game,dest,"",files,dirs,a,b,failure))return false;
+  return WriteCopyState(*state_path,expected,exists,failure);
+}
+
+bool CopyImport(const ImportFolder& game, const std::string& dest, ImportCopyFailure* failure) {
+  std::map<std::string,std::uint64_t> files;
+  std::set<std::string> dirs(game.dirs.begin(),game.dirs.end());
+  for(const auto& file:game.files)files.emplace(file.relative,file.size);
+  std::vector<char> buffer(262144), verify(262144);
+  std::string state_path;
+  if(!PrepareCopyDestination(game,dest,files,dirs,&buffer,&verify,&state_path,failure))return false;
+  for(const auto& d:game.dirs) {
+    const std::string path=dest+"/"+d;
+    if(mkdir(path.c_str(),0777)) {
+      int error=errno; struct stat st{};
+      if(error!=EEXIST||lstat(path.c_str(),&st)||!S_ISDIR(st.st_mode)) {
+        ImportCopyFail(failure,"create folder",d,error); return false;
+      }
+    }
+  }
+  for(const auto& file:game.files) {
+    const std::string source=game.root+"/"+file.relative, target=dest+"/"+file.relative;
+    int in=open(source.c_str(),O_RDONLY|O_NOFOLLOW);
+    if(in<0) { ImportCopyFail(failure,"open source",file.relative); return false; }
     struct stat before{};
-    bool ok = !fstat(in, &before) && S_ISREG(before.st_mode) && static_cast<std::uint64_t>(before.st_size) == file.size;
-    int out = ok ? open((dest + "/" + file.relative).c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644) : -1;
-    ok = ok && out >= 0; std::uint64_t bytes = 0;
-    while (ok) {
-      ssize_t n = read(in, buffer.data(), buffer.size()); if (n < 0 && errno == EINTR) continue;
-      if (n < 0) { ok = false; break; } if (!n) break;
-      ssize_t at = 0; while (at < n) { auto k = write(out, buffer.data()+at, n-at); if (k < 0 && errno == EINTR) continue; if (k <= 0) { ok=false; break; } at += k; }
-      bytes += n;
+    if(fstat(in,&before)||!S_ISREG(before.st_mode)||before.st_size<0||static_cast<std::uint64_t>(before.st_size)!=file.size) {
+      int error=errno; if(!error)error=ESTALE; close(in); ImportCopyFail(failure,"source changed",file.relative,error); return false;
+    }
+    int out=open(target.c_str(),O_RDWR|O_NOFOLLOW);
+    if(out<0&&errno==ENOENT) out=open(target.c_str(),O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW,0644);
+    if(out<0) { int error=errno; close(in); ImportCopyFail(failure,"create destination file",file.relative,error); return false; }
+    struct stat current{};
+    if(fstat(out,&current)||!S_ISREG(current.st_mode)||current.st_size<0||static_cast<std::uint64_t>(current.st_size)>file.size) {
+      int error=errno; if(!error)error=EIO; close(in); close(out); ImportCopyFail(failure,"inspect destination file",file.relative,error); return false;
+    }
+    const std::uint64_t existing=static_cast<std::uint64_t>(current.st_size);
+    if(existing&&!SamePrefix(source,target,existing,&buffer,&verify,failure)) { close(in); close(out); return false; }
+    if(lseek(in,static_cast<off_t>(existing),SEEK_SET)<0||lseek(out,static_cast<off_t>(existing),SEEK_SET)<0) {
+      int error=errno; close(in); close(out); ImportCopyFail(failure,"seek destination file",file.relative,error); return false;
+    }
+    std::uint64_t bytes=existing;
+    bool ok=true;
+    while(bytes<file.size) {
+      const size_t want=static_cast<size_t>(std::min<std::uint64_t>(file.size-bytes,buffer.size()));
+      ssize_t n; do { n=read(in,buffer.data(),want); } while(n<0&&errno==EINTR);
+      if(n<=0) { ImportCopyFail(failure,"read source",file.relative,n<0?errno:EIO); ok=false; break; }
+      size_t at=0;
+      while(at<static_cast<size_t>(n)) {
+        ssize_t written; do { written=write(out,buffer.data()+at,static_cast<size_t>(n)-at); } while(written<0&&errno==EINTR);
+        if(written<=0) { ImportCopyFail(failure,"write destination",file.relative,written<0?errno:EIO); ok=false; break; }
+        at+=static_cast<size_t>(written);
+      }
+      if(!ok)break;
+      bytes+=static_cast<size_t>(n);
     }
     struct stat after{};
-    ok = ok && bytes == file.size && !fstat(in, &after) && before.st_size == after.st_size && before.st_mtime == after.st_mtime;
-    close(in); if (out >= 0) { if (fsync(out)) ok=false; if (close(out)) ok=false; }
-    if (!ok) return false;
+    if(ok&&(bytes!=file.size||fstat(in,&after)||before.st_size!=after.st_size||before.st_mtime!=after.st_mtime)) {
+      int error=errno; if(!error)error=ESTALE; ImportCopyFail(failure,"source changed during copy",file.relative,error); ok=false;
+    }
+    if(ok&&fsync(out)) { ImportCopyFail(failure,"sync destination file",file.relative); ok=false; }
+    const int in_close=close(in),out_close=close(out);
+    if(ok&&in_close) { ImportCopyFail(failure,"close source",file.relative); ok=false; }
+    if(ok&&out_close) { ImportCopyFail(failure,"close destination file",file.relative); ok=false; }
+    if(!ok)return false;
   }
+  if(unlink(state_path.c_str())) { ImportCopyFail(failure,"finish copy",state_path); return false; }
   return true;
 }
 void ImportGames(Shell& shell) {
@@ -103,7 +270,13 @@ void ImportGames(Shell& shell) {
         if(mkdir(base.c_str(),0777)&&errno!=EEXIST){StorageMessage("IMPORT\nCOULD NOT CREATE GAME STORAGE.");break;}
         destination=base+"/"+std::to_string(orbisdesk::NonSteamId(orbisdesk::UnixToWindows(game.root)));
         Splash("COPYING GAME FILES - PLEASE WAIT");
-        if(!CopyImport(game,destination)){StorageMessage("IMPORT\nCOPY FAILED OR DESTINATION ALREADY EXISTS. SOURCE KEPT. CHECK FREE SPACE AND REMOVE THE INCOMPLETE DESTINATION BEFORE RETRYING.\n"+destination);break;}
+        ImportCopyFailure failure;
+        if(!CopyImport(game,destination,&failure)) {
+          StorageMessage("IMPORT\nCOPY FAILED: "+failure.step+"\n"+failure.path+"\nERRNO "+
+                         std::to_string(failure.error)+" "+std::strerror(failure.error)+
+                         "\nSOURCE KEPT. RETRY RESUMES A VERIFIED PARTIAL COPY.");
+          break;
+        }
       }
       orbisdesk::Candidate candidate; candidate.name=game.name; candidate.program=orbisdesk::UnixToWindows(destination+"/"+game.programs[exe]); candidate.folder=orbisdesk::WindowsFolder(candidate.program);
       if(AddGames(shell,{NewGame(candidate)},std::vector<CoverPick>(1),std::vector<bool>(1,false)))return;
