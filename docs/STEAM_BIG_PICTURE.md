@@ -47,7 +47,7 @@ The hosted native Steam client reuses Playden's pinned Cloud protocol and reconc
 
 Automatic reconciliation follows Playden's three-way baseline. When local and Cloud saves conflict, choose **USE THIS CONSOLE**, **USE STEAM CLOUD**, or cancel. A new console/account baseline that would upload over existing Cloud data requires explicit confirmation. Replacements and deletions retain the engine's local backup safeguards. If Cloud is unavailable, Play can continue without syncing after an explicit choice. Saves are mapped into OrbisDesk's shared `/data/wine-prefix` Windows user (`orbis`), with per-app sync state and backups under `/data/orbisdesk/steam/cloud/<appid>`; game data may remain on internal or USB storage.
 
-The Cloud check shares Steam's CM connection with library refresh and downloads, so it waits for a refresh and offers to defer while a download is active. Logs record app id, plan counts, status, and transfer totals, never save filenames or account tokens. The hosted object build and package CI must pass before console testing; UI behavior and real cross-device save synchronization remain to be validated on hardware.
+The Cloud check shares Steam's CM connection with library refresh and downloads, so it waits for a refresh and offers to defer while a download is active. Steam receives the device label `OrbisDesk` for upload batches. Logs record app id, plan counts, status, and transfer totals, never save filenames or account tokens. The hosted object build and package CI must pass before console testing; UI behavior and real cross-device save synchronization remain to be validated on hardware.
 
 ### Steam's registration in the prefix
 
