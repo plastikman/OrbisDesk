@@ -65,15 +65,25 @@ LinkTarget ParseLink(const std::string& bytes);
 // Setup, uninstall, updater, crash reporter and redistributable programs: never offered as a game.
 bool ExcludedProgram(const std::string& file_name);
 
-// Games found on the console: Desktop and Start shortcuts first (their target, arguments and folder), then
-// exes one or two folders deep under Program Files, Program Files (x86), C:\Games and each USB drive's top
-// and Games folder. Programs already listed in `known` (lower-case Windows paths) or under one of
-// `skip_unix` (Steam games' folders) are left out.
+// Games found on the console: Desktop and Start shortcuts first (their target, arguments and folder), then game
+// folders found recursively (since 2026-11-29: E:\PC\<group>\<game>\ was missed) up to six folders under
+// Program Files, Program Files (x86), C:\Games and each USB drive's top. A folder with an exe of its own is a game
+// (an exe in bin, Binaries\Win64... counts for the folder above), one candidate per game. Links are not followed;
+// system, Steam and redistributable folders (Redistributables, _CommonRedist, DirectX, vcredist, __MACOSX...) are
+// skipped; the walk stops after 6000 folders or 25 seconds. Programs listed in `known` (lower-case Windows paths),
+// another exe in the folder of one of them, and anything under `skip_unix` (Steam games' folders) are left out.
 struct Candidate {
   std::string name, program, folder, options, arch;
   bool shortcut = false;
 };
 std::vector<Candidate> FindNonSteamGames(const std::set<std::string>& known, const std::vector<std::string>& skip_unix);
+// folders the last FindNonSteamGames looked at (for its log line)
+int LastSearchFolders();
+
+// Images in the game's folder (the program's, or the one above its bin/Win64 run) and up to two folders below it,
+// whose file name contains "cover" in any case (cover.jpg, GameCover.png): .jpg, .jpeg, .png. Console paths, an
+// exact "cover.*" first, then the shallower ones, at most four.
+std::vector<std::string> FindLocalCovers(const std::string& program);
 
 // A folder for the browser: sub-folders, then files whose extension is in `extensions` (".exe" or ".jpg"...),
 // both by name; hidden names left out.
@@ -106,19 +116,28 @@ bool StoreNameMatches(const std::string& name, const std::string& found);
 // The game's name, else (when the user didn't type the name) the program's folder as StoreSearchTerms takes it.
 bool CoverNameMatches(const std::string& name, const std::string& program, bool named, const std::string& found);
 
-// The cover when Steam's store has none (hardware 2026-11-26: a game Steam doesn't sell): English Wikipedia's
-// article image for a single video game, by the open MediaWiki API (no key; PCGamingWiki answers automated
-// clients with a Cloudflare challenge). An article counts when its short description names one video game (not a
-// franchise, series or list) and its title, without a bracketed part, is the game's by CoverNameMatches. Only
-// https images on upload.wikimedia.org. Best first.
+// English Wikipedia's article image for a single video game, by the open MediaWiki API (no key; PCGamingWiki
+// answers automated clients with a Cloudflare challenge); offered beside Steam's store since 2026-11-29. For each
+// of WikipediaTerms, first the term's own article: WikipediaTitleUrl asks for "<term>" and "<term> (video game)"
+// with redirects followed ("GTA IV" -> Grand Theft Auto IV, "Portal" -> Portal (video game)); then the search
+// (WikipediaSearchUrl). An article counts when it is not a disambiguation page, its short description names one
+// video game (not a franchise, series, list, person or company) and it is the asked title (or a redirect from it)
+// or its title, without a bracketed part, is the game's by CoverNameMatches or the term's. Only https images on
+// upload.wikimedia.org: the 600-pixel thumbnail (a PNG even for an SVG), else the original. Best first.
 struct WikiCover {
   std::string title;
-  std::string image;  // the original image's URL
+  std::string image;  // the image's URL
   int width = 0, height = 0;
 };
+// StoreSearchTerms plus the forms Wikipedia's titles take: " - " as ": ", words run together split
+// ("VirtuaFighter3" -> "Virtua Fighter 3"), a few short names spelled out ("GTAIV" -> "Grand Theft Auto IV").
+// At most six.
+std::vector<std::string> WikipediaTerms(const std::string& name, const std::string& program, bool named);
+std::string WikipediaTitleUrl(const std::string& term);
 std::string WikipediaSearchUrl(const std::string& term);
+// `term`: the term the reply is for ("" for none: then only the name check counts)
 std::vector<WikiCover> ParseWikipediaCovers(const std::string& body, const std::string& name, const std::string& program,
-                                            bool named);
+                                            bool named, const std::string& term = "");
 // Wikimedia asks automated clients to name themselves
 constexpr char kWikimediaUserAgent[] = "OrbisDesk/1.0 (PlayStation 4 homebrew; non-Steam game covers)";
 

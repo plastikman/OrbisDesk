@@ -150,5 +150,51 @@ int main(int argc,char**argv){
     assert(s.prefix&&!s.launcher&&!s.desktop.empty()&&get(desktop).find(std::string(kLauncherImage)+'\0')==std::string::npos);
     pass("ColdClient launch mode shortcut through the launcher, Direct back to the exe");
   }
+  {
+    // the executable chosen on a Steam game's page (2026-11-29, GTA IV: GTAIV.exe instead of Steam's launcher)
+    setup();auto root=fixture(74);InstalledRecord r;assert(ReadInstallRecord(root,&r));
+    put(root+"/GTAIV/GTAIV.exe",std::string(4096,'B'));
+    assert(!ReadLaunchOverride(root).set);
+    auto steams=ChooseLaunchEntry(r.launches,r.checks,root,r.language);
+    assert(steams.ok&&!steams.chosen&&steams.image.find("game.exe")!=std::string::npos);
+    LaunchOverride chosen;chosen.set=true;chosen.program="GTAIV\\GTAIV.exe";chosen.arguments="-norestrictions -windowed";
+    assert(WriteLaunchOverride(root,chosen));
+    auto back=ReadLaunchOverride(root);
+    assert(back.set&&back.program=="GTAIV/GTAIV.exe"&&back.folder.empty()&&back.arguments=="-norestrictions -windowed");
+    auto entry=ChooseLaunchEntry(r.launches,r.checks,root,r.language);
+    assert(entry.ok&&entry.chosen&&!entry.chosen_missing&&entry.index==r.checks.size());
+    assert(entry.image==StorageWindowsPath(root,"GTAIV/GTAIV.exe")&&entry.directory==StorageWindowsPath(root,"GTAIV"));
+    assert(entry.arguments=="-norestrictions -windowed");  // Steam's "-test 42" left out; not a Source game: no -language
+    // the shortcut starts it
+    InstallResult result;result.ok=true;result.launches=r.launches;result.checks=r.checks;
+    auto s=WriteGameShortcuts(74,"Chosen Game",result,root,r.language);
+    assert(s.prefix&&!s.launcher&&!s.desktop.empty());
+    const auto desktop=get(home+"/wine-prefix/drive_c/users/orbis/Desktop/Chosen Game.lnk");
+    assert(desktop.find(StorageWindowsPath(root,"GTAIV/GTAIV.exe")+'\0')!=std::string::npos);
+    // a SteamStub record doesn't block it (the chosen exe is not one of Steam's), "." starts it in the game's folder
+    auto stub=r.checks;stub.at(0).steamstub=true;
+    chosen.folder=".";assert(WriteLaunchOverride(root,chosen));
+    entry=ChooseLaunchEntry(r.launches,stub,root,r.language);
+    assert(entry.ok&&entry.chosen&&entry.directory==StorageWindowsPath(root,""));
+    // Steam's own exe chosen: its SteamStub check still applies
+    chosen.program="game.exe";chosen.folder.clear();assert(WriteLaunchOverride(root,chosen));
+    entry=ChooseLaunchEntry(r.launches,stub,root,r.language);
+    assert(!entry.ok&&entry.chosen&&entry.skipped=="steamstub");
+    entry=ChooseLaunchEntry(r.launches,stub,root,r.language,true);
+    assert(entry.ok&&entry.chosen&&entry.index==0);
+    // gone: Steam's entry meanwhile, and the page is told
+    chosen.program="GTAIV/gone.exe";assert(WriteLaunchOverride(root,chosen));
+    entry=ChooseLaunchEntry(r.launches,r.checks,root,r.language);
+    assert(entry.ok&&!entry.chosen&&entry.chosen_missing&&entry.image==steams.image);
+    // never outside the game's folder
+    chosen.program="../other/x.exe";assert(!WriteLaunchOverride(root,chosen));
+    put(root+"/"+kLaunchOverrideFile,"program=../../x.exe\n");assert(!ReadLaunchOverride(root).set);
+    // Steam's entry again
+    assert(WriteLaunchOverride(root,LaunchOverride{})&&!fs::exists(root+"/"+kLaunchOverrideFile));
+    assert(WriteLaunchOverride(root,LaunchOverride{}));
+    entry=ChooseLaunchEntry(r.launches,r.checks,root,r.language);
+    assert(entry.ok&&!entry.chosen&&!entry.chosen_missing&&entry.image==steams.image);
+    pass("chosen executable: Play, shortcut and plan start it; SteamStub, gone, escape and Steam's entry again");
+  }
   StorageTestHook({});fs::current_path("/");fs::remove_all(home);std::cout<<"Storage cases passed: "<<cases<<std::endl;
 }

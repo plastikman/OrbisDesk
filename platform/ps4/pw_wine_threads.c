@@ -17,7 +17,7 @@
 #include "pw_thread_quiesce.h"
 
 enum {PW_WINE_THREADS_MAX=1024};
-typedef struct Entry {long tid;pthread_t thread;uint64_t token;_Atomic int *quiet;} Entry;
+typedef struct Entry {long tid;pthread_t thread;uint64_t token;_Atomic int *quiet;_Atomic unsigned *busy;} Entry;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static Entry entries[PW_WINE_THREADS_MAX];
 static unsigned count;
@@ -34,10 +34,16 @@ extern int pw_wine_orbis_signal(int signal);  /* pw_wine_signals.c: SDK (musl) n
 extern int pw_wine_pthread_sigmask(int,const sigset_t *,sigset_t *);
 
 /* A quit handler exits the target pthread. It must not interrupt that thread
- * while it owns the registry mutex, or its leave destructor would deadlock. */
+ * while it owns the registry mutex, or its leave destructor would deadlock.
+ * 05.24 (The Lost Forest's Mono GC, "PWSERVER stuck ... req=29" select; Age of
+ * Empires II closed by the overlay, "req=8" terminate_thread): nor a suspend.
+ * SIGUSR1's handler waits in the server until the thread is resumed; taken
+ * while this mutex was held, the server's next send_thread_signal waited for
+ * the mutex in pw_wine_thread_kill and the whole title froze. Both signals
+ * arrive once the mutex is released. */
 static int thread_lock(sigset_t *previous)
 {
-    sigset_t set;sigemptyset(&set);sigaddset(&set,SIGQUIT);
+    sigset_t set;sigemptyset(&set);sigaddset(&set,SIGQUIT);sigaddset(&set,SIGUSR1);
     if(pw_wine_pthread_sigmask(SIG_BLOCK,&set,previous)) {registry_reliable=0;return -1;}
     if(pthread_mutex_lock(&lock)) {
         registry_reliable=0;pw_wine_pthread_sigmask(SIG_SETMASK,previous,NULL);return -1;
@@ -80,7 +86,7 @@ static void enter(void)
     else if(count<PW_WINE_THREADS_MAX) {
         if(!++next_token) registry_reliable=0;
         atomic_store(&this_quiet,0);
-        entries[count++]=(Entry){tid,pthread_self(),next_token,&this_quiet};
+        entries[count++]=(Entry){tid,pthread_self(),next_token,&this_quiet,NULL};
     }
     else {full=1;registry_reliable=0;}
     thread_unlock(&previous);
@@ -157,6 +163,44 @@ int pw_wine_thread_kill(int pid,long tid,int signal)
         fprintf(stderr,"PWTHREAD kill tid=%ld sig=%d/%d status=%d\n",tid,signal,orbis,status);
     if(status) {errno=status;return -1;}
     return 0;
+}
+
+/* 05.17 (GTA IV hitches while driving; 05.16's stallprobe64.exe suspended threads through Wine, read no context for
+ * 96% of its samples and froze the game): the stall sampler (platform/ps4/pw_stall_sample.c) signals only threads that
+ * run outside a timed Nt call. The operation trace (pw_optrace.inc.c) marks each Wine thread busy from the start to the
+ * end of its outer Nt call; the first mark records where this thread's mark lives, so the sampler reads it under the
+ * table lock, as pw_wine_thread_kill signals. A thread that never made a traced Nt call (a native one) is never
+ * signalled. */
+static _Thread_local _Atomic unsigned this_busy;
+static _Thread_local int this_busy_known;
+extern void pw_stall_sample_thread_seen(void) __attribute__((weak));
+void pw_wine_thread_busy(unsigned busy)
+{
+    atomic_store_explicit(&this_busy,busy,memory_order_relaxed);
+    if(this_busy_known)return;
+    this_busy_known=1;
+    long tid=pthread_getthreadid_np();
+    sigset_t previous;if(thread_lock(&previous))return;
+    Entry *entry=find_locked(tid);if(entry)entry->busy=&this_busy;
+    thread_unlock(&previous);
+    if(pw_stall_sample_thread_seen)pw_stall_sample_thread_seen();
+}
+/* Sends `signal` (SDK number) to every marked thread outside its Nt call but `self`; *waiting counts those inside. */
+unsigned pw_wine_threads_signal_running(int signal,long self,unsigned *waiting)
+{
+    int orbis=pw_wine_orbis_signal(signal);
+    unsigned sent=0,inside=0;
+    if(!orbis)return 0;
+    sigset_t previous;if(thread_lock(&previous))return 0;
+    if(registry_reliable)for(unsigned i=0;i<count;i++) {
+        Entry *entry=&entries[i];
+        if(!entry->busy||entry->tid==self||atomic_load_explicit(entry->quiet,memory_order_acquire))continue;
+        if(atomic_load_explicit(entry->busy,memory_order_relaxed)) {inside++;continue;}
+        if(!pthread_kill(entry->thread,orbis))sent++;
+    }
+    thread_unlock(&previous);
+    if(waiting)*waiting=inside;
+    return sent;
 }
 
 /* OrbisDesk W278 (W276: NFS Underground 2's threads were to stay on one core, and every request failed with

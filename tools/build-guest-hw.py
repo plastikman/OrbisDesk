@@ -7498,6 +7498,92 @@ revise('kernelbase','process','''    ERR( "PS4 guest module %p: %u other threads
     }
 ''',"An ended guest's queued Vulkan records are replayed before its memory is released (04.86, W303 run-0188).")
 
+# 05.24 (The Lost Forest, W303 run-0009, run-0012, run-0019; already on 04.44): the game starts UnityCrashHandler64.exe
+# from its own folder, which ends at once (status -892) while the game loads mono-2.0-bdwgc.dll from the same folder.
+# When mono was loaded before the crash handler's exit, W258's rule ("after launch, in a live guest's folder") made
+# it the crash handler's: its exit unmapped mono, ended the game's 15 mono threads, and the game faulted in the freed
+# image (c0000005, "the guest ends"). Which guest loaded a module is now recorded when it loads (the guest of the
+# loading thread, or the guest whose image that thread is loading: ps4_guest_or_loading); W258's rule leaves a module
+# that another live guest loaded. A module of unknown origin keeps W258's rule (Portal's hl2.exe, W257).
+revise('kernelbase','process','''static RTL_SRWLOCK ps4_live_lock = RTL_SRWLOCK_INIT;
+
+static void ps4_guest_unload_own( struct ps4_guest *guest, BOOL leftovers );
+''','''static RTL_SRWLOCK ps4_live_lock = RTL_SRWLOCK_INIT;
+
+static void ps4_guest_unload_own( struct ps4_guest *guest, BOOL leftovers );
+
+/* 05.24 (see tools/build-guest-hw.py): the guest that loaded each module, from the loader's notifications */
+static struct { void *base; struct ps4_guest *guest; } ps4_loads[1024];
+static RTL_SRWLOCK ps4_loads_lock = RTL_SRWLOCK_INIT;
+
+static void CALLBACK ps4_guest_dll_notify( ULONG reason, LDR_DLL_NOTIFICATION_DATA *data, void *context )
+{
+    void *base = reason == LDR_DLL_NOTIFICATION_REASON_LOADED ? data->Loaded.DllBase : data->Unloaded.DllBase;
+    struct ps4_guest *guest = ps4_guest_or_loading();
+    UINT i, free_slot = ARRAY_SIZE(ps4_loads);
+
+    RtlAcquireSRWLockExclusive( &ps4_loads_lock );
+    for (i = 0; i < ARRAY_SIZE(ps4_loads); i++)
+    {
+        if (ps4_loads[i].base == base) break;
+        if (!ps4_loads[i].base && free_slot == ARRAY_SIZE(ps4_loads)) free_slot = i;
+    }
+    if (reason != LDR_DLL_NOTIFICATION_REASON_LOADED)
+    {
+        if (i < ARRAY_SIZE(ps4_loads)) ps4_loads[i].base = NULL, ps4_loads[i].guest = NULL;
+    }
+    else if (i < ARRAY_SIZE(ps4_loads)) ps4_loads[i].guest = guest;  /* a base reused after a missed unload */
+    else if (free_slot < ARRAY_SIZE(ps4_loads)) ps4_loads[free_slot].base = base, ps4_loads[free_slot].guest = guest;
+    RtlReleaseSRWLockExclusive( &ps4_loads_lock );
+}
+
+/* the live guest other than this one that loaded a module, or NULL (this guest's, no guest's, or not recorded) */
+static struct ps4_guest *ps4_guest_loaded_by_other( void *base, struct ps4_guest *guest )
+{
+    struct ps4_guest *loader = NULL;
+    UINT i;
+
+    RtlAcquireSRWLockShared( &ps4_loads_lock );
+    for (i = 0; i < ARRAY_SIZE(ps4_loads); i++)
+        if (ps4_loads[i].base == base)
+        {
+            loader = ps4_loads[i].guest;
+            break;
+        }
+    RtlReleaseSRWLockShared( &ps4_loads_lock );
+    if (!loader || loader == guest) return NULL;
+    RtlAcquireSRWLockShared( &ps4_live_lock );
+    for (i = 0; i < ps4_live_count; i++) if (ps4_live_guests[i] == loader) break;
+    if (i == ps4_live_count) loader = NULL;
+    RtlReleaseSRWLockShared( &ps4_live_lock );
+    return loader;
+}
+''',"A module another live guest loaded is not taken by a guest's exit (05.24, The Lost Forest).")
+revise('kernelbase','process','''static void ps4_guest_note_modules( struct ps4_guest *guest )
+{
+''','''static void ps4_guest_note_modules( struct ps4_guest *guest )
+{
+    static LONG notify_registered;  /* 05.24: which guest loads each module, from the first launch on */
+    void *notify_cookie;
+
+    if (!InterlockedCompareExchange( &notify_registered, 1, 0 ) &&
+        LdrRegisterDllNotification( 0, ps4_guest_dll_notify, NULL, &notify_cookie ))
+        ERR( "PWGUEST load notifications unavailable\\n" );
+''',"A module another live guest loaded is not taken by a guest's exit (05.24, The Lost Forest).")
+revise('kernelbase','process','''            if (leftovers || !guest->modules_at_launch || j < guest->modules_at_launch_count) continue;
+''','''            if (leftovers || !guest->modules_at_launch || j < guest->modules_at_launch_count) continue;
+            {
+                struct ps4_guest *loader = ps4_guest_loaded_by_other( mod->DllBase, guest );  /* 05.24 */
+
+                if (loader)
+                {
+                    ERR( "PWGUEST kept %s: loaded by the live guest of module %p, in its folder\\n",
+                         debugstr_w( mod->BaseDllName.Buffer ), loader->module );
+                    continue;
+                }
+            }
+''',"A module another live guest loaded is not taken by a guest's exit (05.24, The Lost Forest).")
+
 # alpha-1 (run-0215, 2026-11-17, 04.17: GTA San Andreas, exit status 0, lost 0.47 and 0.39 GB of direct memory that
 # was not Wine's own commits after its device memory was freed): a guest that ended by itself (not terminated by the
 # overlay's close or a crash, W209) also has its Vulkan devices destroyed by win32u, with a time limit

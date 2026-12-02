@@ -10,6 +10,12 @@ The Steam client of [S1–S5](STEAM_S5.md) used to be a title of its own (ORBS00
 
 The client's screens are being replaced by [Steam Big Picture](STEAM_BIG_PICTURE.md): tabs, covers and Tahoma text, Play through Explorer, downloads in the background, and a Big Picture startup mode. "Open Steam Client" opens the same UI over the desktop. The sections below describe the text client's pages; their text remains as dialogs in the new look.
 
+## Steam family-shared games (candidate)
+
+The hosted client now discovers borrowed games from Steam families. It intersects the account's CM shared-license list with `IFamilyGroupsService/GetSharedLibraryApps`, keeping only non-excluded games and demos; PICS app details then determine whether Windows depots are available. Eligible titles appear in the library with a **FAMILY** marker. The installer continues to use the account's Steam license and depot grants, as it does for owned games; the family endpoint alone does not grant install access.
+
+The per-account library cache stores owned and family-shared app IDs separately. Existing version-1 caches remain readable as owned-only data and are refreshed normally. If the family API is unavailable, OrbisDesk keeps the owned library usable and leaves the previous cache intact so the next launch can retry. Host checks cover entitlement/type/exclusion filtering and cache round-trips, including migration from version 1. A package build and physical-console family account test are still required before this candidate is accepted.
+
 ## Install storage and game moves (04.63 candidate)
 
 New installs offer **CHOOSE STORAGE**, listing internal storage and mounted USB drives with free and total space when the console permits measurement. External games use `Steam Games/<app>` at the USB root, for example `E:\Steam Games\70`; internal installs retain `/data/orbisdesk/steam-games/<app>`. Verification and language changes keep the existing install location. A disconnected drive remains listed as an offline installation rather than becoming a new internal install.

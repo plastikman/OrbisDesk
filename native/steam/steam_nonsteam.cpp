@@ -10,36 +10,90 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 
 #include "steam/backend/json.h"
+#ifndef STEAM_HOST
+#include <orbis/libkernel.h>
+#endif
 
 namespace orbisdesk {
 namespace {
 
-bool IsDir(const std::string& path) {
+// A path's kind and size. On the console through sceKernelStat and the kernel's own struct stat (FreeBSD 9's:
+// st_mode at 8, st_size at 72, as platform/ps4/pw_wine_platform.c's PwOrbisStat): the SDK libc's struct stat is
+// not the kernel's (steam_install.cpp, S1 01.00), so stat() is not trusted for the mode or the size. Follows links.
+enum class PathKind { kNone, kFile, kDir, kOther };
+PathKind KindOf(const std::string& path, std::uint64_t* bytes = nullptr) {
+  unsigned mode = 0;
+  std::uint64_t size = 0;
+#ifdef STEAM_HOST
   struct stat st{};
-  return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+  if (stat(path.c_str(), &st) != 0) return PathKind::kNone;
+  mode = static_cast<unsigned>(st.st_mode);
+  size = static_cast<std::uint64_t>(st.st_size);
+#else
+  alignas(8) unsigned char wire[256] = {};
+  if (sceKernelStat(path.c_str(), reinterpret_cast<OrbisKernelStat*>(wire)) != 0) return PathKind::kNone;
+  std::uint16_t raw_mode = 0;
+  std::int64_t raw_size = 0;
+  memcpy(&raw_mode, wire + 8, 2);
+  memcpy(&raw_size, wire + 72, 8);
+  mode = raw_mode;
+  size = raw_size > 0 ? static_cast<std::uint64_t>(raw_size) : 0;
+#endif
+  if (bytes) *bytes = size;
+  return S_ISDIR(mode) ? PathKind::kDir : S_ISREG(mode) ? PathKind::kFile : PathKind::kOther;
 }
+bool IsDir(const std::string& path) { return KindOf(path) == PathKind::kDir; }
 bool IsFile(const std::string& path, std::uint64_t* bytes = nullptr) {
-  struct stat st{};
-  if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
-  if (bytes) *bytes = static_cast<std::uint64_t>(st.st_size);
+  std::uint64_t size = 0;
+  if (KindOf(path, &size) != PathKind::kFile) return false;
+  if (bytes) *bytes = size;
   return true;
+}
+
+// A folder's entries with what readdir says each is (FreeBSD's d_type; DT_UNKNOWN when the file system doesn't
+// say, and then KindOf decides). A link stays a link: the game search never follows one.
+struct DirItem {
+  std::string name;
+  enum Type { kUnknown, kFile, kDir, kLink } type = kUnknown;
+};
+std::vector<DirItem> Items(const std::string& dir) {
+  std::vector<DirItem> items;
+  DIR* listing = opendir(dir.c_str());
+  if (!listing) return items;
+  while (dirent* entry = readdir(listing)) {
+    DirItem item;
+    item.name = entry->d_name;
+    if (item.name.empty() || item.name == "." || item.name == "..") continue;
+#ifdef DT_DIR
+    item.type = entry->d_type == DT_DIR   ? DirItem::kDir
+                : entry->d_type == DT_REG ? DirItem::kFile
+                : entry->d_type == DT_LNK ? DirItem::kLink
+                                          : DirItem::kUnknown;
+#endif
+    items.push_back(std::move(item));
+    if (items.size() >= 4096) break;
+  }
+  closedir(listing);
+  return items;
+}
+bool ItemIsDir(const std::string& dir, const DirItem& item) {
+  return item.type == DirItem::kDir || (item.type == DirItem::kUnknown && IsDir(dir + "/" + item.name));
+}
+bool ItemIsFile(const std::string& dir, const DirItem& item, std::uint64_t* bytes = nullptr) {
+  if (item.type == DirItem::kDir || item.type == DirItem::kLink) return false;
+  return IsFile(dir + "/" + item.name, bytes);
 }
 
 std::vector<std::string> Names(const std::string& dir) {
   std::vector<std::string> names;
-  DIR* listing = opendir(dir.c_str());
-  if (!listing) return names;
-  while (dirent* entry = readdir(listing)) {
-    const std::string name = entry->d_name;
-    if (name != "." && name != "..") names.push_back(name);
-    if (names.size() >= 4096) break;
-  }
-  closedir(listing);
+  for (auto& item : Items(dir)) names.push_back(std::move(item.name));
   return names;
 }
 
@@ -172,8 +226,7 @@ std::string Resolve(const std::string& base, const std::string& relative) {
       return true;
     }
     std::string next = path + "/" + name;
-    struct stat st{};
-    if (stat(next.c_str(), &st) == 0) {
+    if (KindOf(next) != PathKind::kNone) {
       path = next;
       return true;
     }
@@ -197,6 +250,40 @@ std::string Resolve(const std::string& base, const std::string& relative) {
 std::string Stem(const std::string& file) {
   const auto dot = file.find_last_of('.');
   return dot == std::string::npos ? file : file.substr(0, dot);
+}
+
+// The recursive game search's bounds (FindNonSteamGames): folders below each base, folders below a game's own,
+// folders looked at in all, seconds in all (a slow USB drive must not hold the screen).
+constexpr int kSearchDepth = 6, kInsideGame = 2, kMaxFolders = 6000, kMaxTimeSeconds = 25;
+int last_search_folders = 0;
+
+// Folders the game search never enters: Windows' and OrbisDesk's own, Steam's, and the redistributables and
+// installers games carry or a drive keeps (2026-11-29: the search goes deep now, so these are left out by name).
+bool SkippedFolder(const std::string& name) {
+  static const char* const kSkip[] = {
+      "steam games", "steam-games", "steamapps", "steam", "windows", "orbis", "orbisdesk", "wine-prefix", "wine",
+      "common files", "internet explorer", "windows nt", "windowspowershell", "windows media player", "windowsapps",
+      "system volume information", "$recycle.bin", "recycler", "found.000", "__macosx", "redist", "redists",
+      "redistributable", "redistributables", "_redist", "_commonredist", "commonredist", "directx", "dx9", "dxsetup",
+      "vcredist", "vc_redist", "vcredist_x86", "vcredist_x64", "dotnet", "dotnetfx", "netfx", "physx", "openal",
+      "installer", "installers", "_installer", "__installer", "support", "prereqs", "prerequisites", "easyanticheat",
+      "battleye", "punkbuster", "$sysreset", "msocache", "programdata", "users", "temp", "tmp", "drivers",
+      "uninstall", "uninstallers", "$windows.~bt", "$windows.~ws", "config.msi"};
+  const std::string lower = LowerAscii(name);
+  if (lower.rfind("microsoft", 0) == 0) return true;
+  for (const char* s : kSkip)
+    if (lower == s) return true;
+  return false;
+}
+
+// Folders whose exes belong to the folder above them ("Game\bin\game.exe", "Game\Binaries\Win64\game.exe")
+bool GenericFolder(const std::string& name) {
+  static const char* const kGeneric[] = {"bin", "bin32", "bin64", "binaries", "win32", "win64", "x86", "x64",
+                                         "x86_64", "amd64", "system", "exe", "game", "release", "retail", "shipping"};
+  const std::string lower = LowerAscii(name);
+  for (const char* g : kGeneric)
+    if (lower == g) return true;
+  return false;
 }
 
 bool UnderAny(const std::string& unix_path, const std::vector<std::string>& roots) {
@@ -508,57 +595,97 @@ std::vector<Candidate> FindNonSteamGames(const std::set<std::string>& known, con
       take(std::move(c), program);
     }
   }
-  // 2: game folders: one candidate per folder, its largest exe that names itself (else its largest)
+  // 2: game folders, looked for recursively (2026-11-29: games in E:\PC\<group>\<game>\ were missed by the old
+  // one-or-two-folders search). Under Program Files, Program Files (x86), C:\Games and each USB drive's top,
+  // kSearchDepth folders deep: a folder with an exe of its own is a game (an exe in bin, Binaries\Win64 and the like
+  // counts for the folder above them), and one candidate is offered per game, its largest exe that names itself
+  // (else its largest). Inside a game only kInsideGame more folders are looked at; links are never followed;
+  // system, Steam and redistributable folders are skipped; the walk stops at kMaxFolders folders or kMaxTime.
   std::vector<std::string> bases = {roots.drive_c + "/Program Files", roots.drive_c + "/Program Files (x86)",
                                     roots.drive_c + "/Games"};
-  for (const auto& usb : roots.usb) {
-    if (!IsDir(usb)) continue;
-    bases.push_back(usb);
-    bases.push_back(Resolve(usb, "Games"));
-  }
-  static const char* const kSkipFolders[] = {"steam games", "steam-games", "windows", "orbis", "common files",
-                                             "internet explorer", "windows nt", "windowspowershell", "windows media player",
-                                             "microsoft", "microsoft.net", "steam", "games", "system volume information",
-                                             "$recycle.bin", "orbisdesk", "wine-prefix", "wine"};
-  for (const auto& base : bases) {
-    if (!IsDir(base)) continue;
-    for (const auto& folder : Names(base)) {
-      const std::string lower = LowerAscii(folder);
-      bool skip = folder[0] == '.';
-      for (const char* s : kSkipFolders) skip = skip || lower == s || (lower.rfind("microsoft", 0) == 0);
-      const std::string game_dir = base + "/" + folder;
-      if (skip || !IsDir(game_dir) || UnderAny(game_dir, skip_unix)) continue;
-      std::string best;
-      std::uint64_t best_bytes = 0;
-      bool best_named = false;
-      ExeInfo best_info;
-      auto consider = [&](const std::string& dir) {
-        for (const auto& name : Names(dir)) {
-          std::uint64_t bytes = 0;
-          if (ExcludedProgram(name) || !IsFile(dir + "/" + name, &bytes)) continue;
-          const auto exe = ReadExeInfo(dir + "/" + name);
-          if (!exe.pe) continue;
-          const bool named = !exe.product.empty();
-          if (best.empty() || (named && !best_named) || (named == best_named && bytes > best_bytes)) {
-            best = dir + "/" + name, best_bytes = bytes, best_named = named, best_info = exe;
-          }
-        }
-      };
-      consider(game_dir);
-      for (const auto& sub : Names(game_dir))
-        if (IsDir(game_dir + "/" + sub)) consider(game_dir + "/" + sub);
-      if (best.empty()) continue;
-      Candidate c;
-      c.program = UnixToWindows(best);
-      c.folder = WindowsFolder(c.program);
-      c.name = best_info.product.empty() ? folder : best_info.product;
-      c.arch = best_info.arch;
-      if (shortcut_folders.count(LowerAscii(c.folder))) continue;
-      take(std::move(c), best);
+  for (const auto& usb : roots.usb)
+    if (IsDir(usb)) bases.push_back(usb);
+  // the games already in the list, by folder: another exe of the same game is not offered again
+  std::vector<std::string> known_folders;
+  for (const auto& program : known) known_folders.push_back(LowerAscii(WindowsFolder(program)));
+  std::map<std::string, std::size_t> by_game;  // lower-case unix game folder -> its slot in `games`
+  struct GameFolder {
+    std::string dir, best;
+    std::uint64_t best_bytes = 0;
+    bool best_named = false;
+    ExeInfo best_info;
+  };
+  std::vector<GameFolder> games;
+  int folders = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kMaxTimeSeconds);
+  // walk(dir, depth left, folders left inside the game it is in; -1: not in a game yet)
+  std::function<void(const std::string&, const std::string&, int, int)> walk = [&](const std::string& base,
+                                                                                    const std::string& dir, int depth,
+                                                                                    int inside) {
+    if (++folders > kMaxFolders || std::chrono::steady_clock::now() > deadline) return;
+    const auto items = Items(dir);
+    std::vector<const DirItem*> subdirs;
+    bool has_exe = false;
+    for (const auto& item : items) {
+      if (item.type == DirItem::kLink || item.name[0] == '.') continue;
+      if (EndsWith(item.name, ".exe")) {
+        if (!ExcludedProgram(item.name) && ItemIsFile(dir, item)) has_exe = true;
+      } else if (ItemIsDir(dir, item) && !SkippedFolder(item.name) && !UnderAny(dir + "/" + item.name, skip_unix)) {
+        subdirs.push_back(&item);
+      }
     }
+    if (has_exe && dir != base) {
+      // the game's folder: this one, or the first above a run of bin/Win64/... folders (never the base itself)
+      std::string game_dir = dir;
+      while (GenericFolder(game_dir.substr(game_dir.find_last_of('/') + 1))) {
+        const std::string parent = game_dir.substr(0, game_dir.find_last_of('/'));
+        if (parent.size() <= base.size()) break;
+        game_dir = parent;
+      }
+      const std::string key = LowerAscii(game_dir);
+      auto slot = by_game.find(key);
+      if (slot == by_game.end()) {
+        slot = by_game.emplace(key, games.size()).first;
+        games.emplace_back();
+        games.back().dir = game_dir;
+      }
+      auto& game = games[slot->second];
+      for (const auto& item : items) {
+        std::uint64_t bytes = 0;
+        if (item.type == DirItem::kLink || ExcludedProgram(item.name) || !ItemIsFile(dir, item, &bytes)) continue;
+        const auto exe = ReadExeInfo(dir + "/" + item.name);
+        if (!exe.pe) continue;
+        const bool named = !exe.product.empty();
+        if (game.best.empty() || (named && !game.best_named) || (named == game.best_named && bytes > game.best_bytes))
+          game.best = dir + "/" + item.name, game.best_bytes = bytes, game.best_named = named, game.best_info = exe;
+      }
+      if (inside < 0) inside = kInsideGame;
+    }
+    if (depth <= 0 || inside == 0) return;
+    for (const auto* sub : subdirs) walk(base, dir + "/" + sub->name, depth - 1, inside < 0 ? -1 : inside - 1);
+  };
+  for (const auto& base : bases)
+    if (IsDir(base) && !UnderAny(base, skip_unix)) walk(base, base, kSearchDepth, -1);
+  for (const auto& game : games) {
+    if (game.best.empty()) continue;
+    Candidate c;
+    c.program = UnixToWindows(game.best);
+    c.folder = WindowsFolder(c.program);
+    c.name = game.best_info.product.empty() ? game.dir.substr(game.dir.find_last_of('/') + 1) : game.best_info.product;
+    c.arch = game.best_info.arch;
+    const std::string game_windows = LowerAscii(UnixToWindows(game.dir));
+    bool listed = shortcut_folders.count(LowerAscii(c.folder)) > 0;
+    for (const auto& folder : known_folders)
+      listed = listed || folder == game_windows || folder.rfind(game_windows + "\\", 0) == 0;
+    for (const auto& folder : shortcut_folders) listed = listed || folder == game_windows || folder.rfind(game_windows + "\\", 0) == 0;
+    if (listed) continue;
+    take(std::move(c), game.best);
   }
+  last_search_folders = folders;
   return found;
 }
+
+int LastSearchFolders() { return last_search_folders; }
 
 bool ListFolder(const std::string& unix_path, const std::vector<std::string>& extensions, std::vector<FolderEntry>* out) {
   out->clear();
@@ -801,59 +928,259 @@ bool CoverNameMatches(const std::string& name, const std::string& program, bool 
   return !folder.empty() && StoreNameMatches(folder, found);
 }
 
-std::string WikipediaSearchUrl(const std::string& term) {
+// ---- covers in the game's own folder (2026-11-29) ----
+std::vector<std::string> FindLocalCovers(const std::string& program) {
+  std::vector<std::string> found;
+  std::string dir = WindowsToUnix(WindowsFolder(program));
+  if (dir.empty() || !IsDir(dir)) return found;
+  // the game's folder: above a run of bin/Win64/... folders, as the game search takes it
+  for (int up = 0; up < 3 && GenericFolder(dir.substr(dir.find_last_of('/') + 1)); ++up) {
+    const std::string parent = dir.substr(0, dir.find_last_of('/'));
+    if (parent.empty() || !IsDir(parent)) break;
+    dir = parent;
+  }
+  struct Hit {
+    int rank;
+    std::string path;
+  };
+  std::vector<Hit> hits;
+  int folders = 0;
+  // the folder and two folders below it, at most 80 folders; links are not followed
+  std::function<void(const std::string&, int)> walk = [&](const std::string& at, int depth) {
+    if (++folders > 80) return;
+    std::vector<std::string> subdirs;
+    for (const auto& item : Items(at)) {
+      if (item.type == DirItem::kLink || item.name[0] == '.') continue;
+      const std::string lower = LowerAscii(item.name);
+      const bool image = EndsWith(lower, ".jpg") || EndsWith(lower, ".jpeg") || EndsWith(lower, ".png");
+      if (image) {
+        std::uint64_t bytes = 0;
+        if (lower.find("cover") == std::string::npos || !ItemIsFile(at, item, &bytes) || !bytes || bytes > (16u << 20)) continue;
+        // "cover.jpg" before "GameCover.png", shallower before deeper, then by name
+        const bool exact = Stem(lower) == "cover";
+        hits.push_back({(exact ? 0 : 10) + depth * 100, at + "/" + item.name});
+      } else if (depth < 2 && ItemIsDir(at, item) && !SkippedFolder(item.name)) {
+        subdirs.push_back(at + "/" + item.name);
+      }
+    }
+    for (const auto& sub : subdirs) walk(sub, depth + 1);
+  };
+  walk(dir, 0);
+  std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+    return a.rank != b.rank ? a.rank < b.rank : LowerAscii(a.path) < LowerAscii(b.path);
+  });
+  for (const auto& hit : hits) {
+    if (found.size() >= 4) break;
+    found.push_back(hit.path);
+  }
+  return found;
+}
+
+// ---- Wikipedia (2026-11-29: the article's title or a redirect to it first, then the search) ----
+namespace {
+std::string Encode(const std::string& text) {
   static const char hex[] = "0123456789ABCDEF";
   std::string encoded;
-  for (const unsigned char c : term) {
+  for (const unsigned char c : text) {
     if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') encoded += static_cast<char>(c);
     else encoded += '%', encoded += hex[c >> 4], encoded += hex[c & 15];
   }
-  return "https://en.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=0&gsrlimit=5"
-         "&prop=pageimages%7Cdescription&piprop=original&pilicense=any&gsrsearch=" + encoded;
+  return encoded;
+}
+
+constexpr char kWikipediaProps[] =
+    "&prop=pageimages%7Cdescription%7Cpageprops&ppprop=disambiguation&piprop=thumbnail%7Coriginal&pithumbsize=600"
+    "&pilicense=any&redirects=1";
+
+// "VirtuaFighter3" -> "Virtua Fighter 3": words a folder or an exe ran together; all-capital words stay
+std::string SplitJoined(const std::string& term) {
+  std::string out;
+  for (std::size_t i = 0; i < term.size(); ++i) {
+    const auto c = static_cast<unsigned char>(term[i]);
+    if (i && !out.empty() && out.back() != ' ') {
+      const auto before = static_cast<unsigned char>(term[i - 1]);
+      if (std::islower(before) && (std::isupper(c) || std::isdigit(c))) out += ' ';
+    }
+    out += static_cast<char>(c);
+  }
+  return out;
+}
+
+// a few short names Wikipedia keeps no redirect for in every form: the first word, alone or run into its number
+// ("GTAIV" -> "Grand Theft Auto IV", "L4D2" -> "Left 4 Dead 2")
+std::string ExpandShort(const std::string& term) {
+  static const std::pair<const char*, const char*> kShort[] = {
+      {"gta", "Grand Theft Auto"},       {"nfs", "Need for Speed"},
+      {"cod", "Call of Duty"},           {"mgs", "Metal Gear Solid"},
+      {"aoe", "Age of Empires"},         {"ut", "Unreal Tournament"},
+      {"hl", "Half-Life"},               {"l4d", "Left 4 Dead"},
+      {"tes", "The Elder Scrolls"},      {"pop", "Prince of Persia"},
+      {"homm", "Heroes of Might and Magic"}, {"kotor", "Star Wars: Knights of the Old Republic"}};
+  const auto space = term.find(' ');
+  const std::string word = term.substr(0, space);
+  const std::string first = LowerAscii(word);
+  const std::string rest = space == std::string::npos ? "" : term.substr(space);
+  for (const auto& [abbreviation, full] : kShort) {
+    const std::string a = abbreviation;
+    if (first.rfind(a, 0) != 0) continue;
+    const std::string tail = first.substr(a.size());
+    bool number = true;
+    for (const char c : tail)
+      number = number && (std::isdigit(static_cast<unsigned char>(c)) || c == 'i' || c == 'v' || c == 'x');
+    if (!number) continue;
+    std::string tail_text;
+    for (const char c : tail) tail_text += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return std::string(full) + (tail_text.empty() ? "" : " " + tail_text) + rest;
+  }
+  return "";
+}
+
+// a short description that is one video game's (not a series, a franchise, a list, a person, a company...)
+// (whole words: "third-person shooter" is a game's, 2026-11-29's live test)
+bool GameDescription(const std::string& description) {
+  const std::string what = LowerAscii(description);
+  std::set<std::string> words;
+  std::string word;
+  for (const char c : what + " ") {
+    if (std::isalnum(static_cast<unsigned char>(c))) word += c;
+    else if (!word.empty()) words.insert(word), word.clear();
+  }
+  // "2007 first-person shooter", "1998 racing game": a year, then a game's kind
+  const bool year = what.size() > 5 && std::isdigit(static_cast<unsigned char>(what[0])) && std::isdigit(static_cast<unsigned char>(what[3]));
+  bool kind = false;
+  for (const char* genre : {"game", "shooter", "platformer", "racing", "roguelike", "rpg", "simulator", "adventure", "strategy",
+                            "puzzle", "fighting", "metroidvania"})
+    kind = kind || words.count(genre);
+  if (what.find("video game") == std::string::npos && what.find("computer game") == std::string::npos && !(year && kind))
+    return false;
+  for (const char* excluded : {"franchise", "series", "list", "lists", "character", "characters", "company", "developer",
+                               "publisher", "index", "referred", "board", "card", "console", "engine", "film", "novel",
+                               "soundtrack", "album", "designer", "studio", "writer", "director", "producer", "composer",
+                               "actor", "map", "comic", "book", "magazine", "website", "award", "tournament", "competition"})
+    if (words.count(excluded)) return false;
+  return true;
+}
+
+// the four-digit numbers in a name: "Unreal Tournament 2004" is not 2003, though StoreNameMatches reads them as years
+std::set<std::string> FourDigits(const std::string& text) {
+  std::set<std::string> numbers;
+  std::string digits;
+  for (const char c : text + " ") {
+    if (std::isdigit(static_cast<unsigned char>(c))) digits += c;
+    else {
+      if (digits.size() == 4) numbers.insert(digits);
+      digits.clear();
+    }
+  }
+  return numbers;
+}
+
+// a title as Wikipedia compares it: case and underscores aside
+std::string TitleKey(std::string title) {
+  for (auto& c : title)
+    if (c == '_') c = ' ';
+  return LowerAscii(title);
+}
+}  // namespace
+
+std::vector<std::string> WikipediaTerms(const std::string& name, const std::string& program, bool named) {
+  std::vector<std::string> terms;
+  auto add = [&](const std::string& term) {
+    if (term.size() < 2 || terms.size() >= 6) return;
+    for (const auto& have : terms)
+      if (LowerAscii(have) == LowerAscii(term)) return;
+    terms.push_back(term);
+  };
+  for (const auto& term : StoreSearchTerms(name, program, named)) {
+    add(term);
+    std::string colon = term;  // "Prince of Persia - The Sands of Time": Wikipedia's titles use ": "
+    const auto dash = colon.find(" - ");
+    if (dash != std::string::npos) colon.replace(dash, 3, ": ");
+    add(colon);
+    const std::string split = SplitJoined(term);
+    add(split);
+    add(ExpandShort(split));
+  }
+  return terms;
+}
+
+std::string WikipediaTitleUrl(const std::string& term) {
+  return std::string("https://en.wikipedia.org/w/api.php?action=query&format=json") + kWikipediaProps +
+         "&titles=" + Encode(term + "|" + term + " (video game)");
+}
+
+std::string WikipediaSearchUrl(const std::string& term) {
+  return std::string("https://en.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=0"
+                     "&gsrlimit=10") +
+         kWikipediaProps + "&gsrsearch=" + Encode(term);
 }
 
 std::vector<WikiCover> ParseWikipediaCovers(const std::string& body, const std::string& game_name,
-                                            const std::string& program, bool named) {
+                                            const std::string& program, bool named, const std::string& term) {
   std::vector<std::pair<std::int64_t, WikiCover>> found;
   const auto root = playden::steam::json::Parse(body);
   const auto* query = root && root->is_object() ? root->Find("query") : nullptr;
   const auto* pages = query && query->is_object() ? query->Find("pages") : nullptr;
   if (!pages || !pages->is_object()) return {};
+  // the titles asked for (WikipediaTitleUrl), followed through Wikipedia's normalizing and its redirects: a page
+  // reached that way is the term's own article ("GTA IV" -> "Grand Theft Auto IV")
+  std::vector<std::string> asked;
+  if (!term.empty()) asked = {TitleKey(term), TitleKey(term + " (video game)")};
+  for (const char* step : {"normalized", "redirects"}) {
+    const auto* list = query->Find(step);
+    if (!list || !list->is_array()) continue;
+    for (const auto& item : list->array()) {
+      const auto* from = item.is_object() ? item.Find("from") : nullptr;
+      const auto* to = item.is_object() ? item.Find("to") : nullptr;
+      if (!from || !to || !from->is_string() || !to->is_string()) continue;
+      for (auto& title : asked)
+        if (title == TitleKey(from->text())) title = TitleKey(to->text());
+    }
+  }
   for (const auto& [key, page] : pages->object()) {
     (void)key;
-    if (!page.is_object()) continue;
+    if (!page.is_object() || page.Find("missing")) continue;
     const auto* title = page.Find("title");
+    if (!title || !title->is_string()) continue;
+    const auto* props = page.Find("pageprops");
+    if (props && props->is_object() && props->Find("disambiguation")) continue;
     const auto* description = page.Find("description");
-    const auto* original = page.Find("original");
-    const auto* index = page.Find("index");
-    if (!title || !title->is_string() || !description || !description->is_string() || !original || !original->is_object())
-      continue;
-    const std::string what = LowerAscii(description->text());
-    if (what.find("video game") == std::string::npos) continue;
-    bool group = false;
-    for (const char* word : {"franchise", "series", "list", "compilation", "character", "company", "developer"})
-      group = group || what.find(word) != std::string::npos;
-    if (group) continue;
+    const std::string what = description && description->is_string() ? description->text() : "";
+    const std::string lower_title = LowerAscii(title->text());
+    const bool titled_game = lower_title.size() > 12 && lower_title.compare(lower_title.size() - 11, 11, "video game)") == 0;
+    if (!GameDescription(what) && !(what.empty() && titled_game)) continue;
+    int exact = -1;
+    for (std::size_t i = 0; i < asked.size(); ++i)
+      if (exact < 0 && asked[i] == TitleKey(title->text())) exact = static_cast<int>(i);
     // "Need for Speed (2015 video game)": the bracketed part says what the page is, not the game's name
     std::string name = title->text();
     const auto bracket = name.find(" (");
     if (bracket != std::string::npos) name.resize(bracket);
-    if (!CoverNameMatches(game_name, program, named, name)) continue;
-    const auto* source = original->Find("source");
+    if (exact < 0) {
+      if (!CoverNameMatches(game_name, program, named, name) && !(!term.empty() && StoreNameMatches(term, name))) continue;
+      // a year in both that differs is another game (Unreal Tournament 2003 for 2004)
+      const auto theirs = FourDigits(name), mine = FourDigits(term.empty() ? game_name : term);
+      if (!theirs.empty() && !mine.empty() && theirs != mine) continue;
+    }
+    // the 600-pixel thumbnail (a PNG even for an SVG), else the original
+    const auto* image = page.Find("thumbnail");
+    if (!image || !image->is_object()) image = page.Find("original");
+    const auto* source = image && image->is_object() ? image->Find("source") : nullptr;
     if (!source || !source->is_string()) continue;
     const std::string url = source->text();
     if (url.rfind("https://upload.wikimedia.org/", 0) != 0 || url.find("..") != std::string::npos) continue;
     WikiCover cover;
     cover.title = title->text();
     cover.image = url;
-    const auto* width = original->Find("width");
-    const auto* height = original->Find("height");
+    const auto* width = image->Find("width");
+    const auto* height = image->Find("height");
     const auto w = width ? width->AsUint64() : std::nullopt;
     const auto h = height ? height->AsUint64() : std::nullopt;
     cover.width = w && *w < 100000 ? static_cast<int>(*w) : 0;
     cover.height = h && *h < 100000 ? static_cast<int>(*h) : 0;
+    const auto* index = page.Find("index");
     const auto rank = index ? index->AsUint64() : std::nullopt;
-    found.push_back({rank ? static_cast<std::int64_t>(*rank) : 1000, std::move(cover)});
+    found.push_back({exact >= 0 ? exact : 10 + (rank ? static_cast<std::int64_t>(*rank) : 1000), std::move(cover)});
   }
   std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
   std::vector<WikiCover> covers;

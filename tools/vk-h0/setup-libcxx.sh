@@ -19,5 +19,9 @@ if [ ! -d $H/src/llvm-project-$LLVM.src/libcxx ]; then
   sha256sum $H/src/llvm.tar.xz
   tar -xJf $H/src/llvm.tar.xz -C $H/src llvm-project-$LLVM.src/{runtimes,libcxx,libcxxabi,libunwind,libc,cmake,llvm/cmake,llvm/utils/lit,llvm/utils/llvm-lit,third-party}
 fi
+# alpha-4: the SDK libc's wide-character functions use 16-bit units and this libc++'s wchar_t has 32:
+# std::find must not reach wmemchr (VF3 GFX7 textures, ACO). Both the library and its installed headers.
+python3 $P/tools/vk-h0/patch-libcxx-wchar32.py $H/src/llvm-project-$LLVM.src/libcxx/include
 export PSB=$H OPENORBIS=$P/.deps/sdk/OpenOrbis/PS4Toolchain CLANG_VER=19 LLVM_LOCAL_SRC=/nonexistent
 $H/dolphin/toolchain/build-libcxx.sh
+python3 $P/tools/vk-h0/patch-libcxx-wchar32.py $H/sysroot/include/c++/v1

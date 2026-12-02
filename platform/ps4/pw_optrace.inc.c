@@ -6,6 +6,9 @@
 #include "pw_optrace.h"
 extern uint64_t sceKernelGetProcessTime(void);
 extern int pthread_getthreadid_np(void);
+/* 05.17: the stall sampler signals only threads outside their outer Nt call (platform/ps4/pw_wine_threads.c);
+ * absent from links without that table */
+extern void pw_wine_thread_busy(unsigned busy) __attribute__((weak));
 static uint64_t pw_op_hz;
 static unsigned pw_op_enabled;
 static const char *const pw_op_names[PW_OP_COUNT]={"NtReadFile","NtWaitForSingleObject","NtWaitForMultipleObjects","NtDelayExecution","NtYieldExecution","NtQueryPerformanceCounter",
@@ -43,7 +46,9 @@ struct pw_opstamp pw_optrace_begin(void)
 {
     struct pw_opstamp stamp={0,0};
     if(!__atomic_load_n(&pw_op_enabled,__ATOMIC_ACQUIRE)||pw_ops.busy)return stamp;
-    pw_ops.busy=1;stamp.tsc=PW_OPTRACE_READ_TSC();stamp.active=1;
+    pw_ops.busy=1;
+    if(pw_wine_thread_busy)pw_wine_thread_busy(1);
+    stamp.tsc=PW_OPTRACE_READ_TSC();stamp.active=1;
     if(!pw_ops.start)pw_ops.start=stamp.tsc;
     return stamp;
 }
@@ -144,6 +149,7 @@ void pw_optrace_end(struct pw_opstamp stamp,unsigned op,int32_t status,uint64_t 
                 (unsigned long long)sceKernelGetProcessTime(),pw_ops.wine_tid,pthread_getthreadid_np(),pw_op_names[op],(unsigned long long)us,(unsigned)status,(unsigned long long)requested);
         pw_op_emit(now);
     }
+    if(pw_wine_thread_busy)pw_wine_thread_busy(0);
     pw_ops.busy=0;errno=saved;
 }
 void pw_optrace_report(unsigned wine_tid)

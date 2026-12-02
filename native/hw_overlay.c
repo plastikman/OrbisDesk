@@ -12,7 +12,9 @@
  *                 W238: MangoHud's own HUD instead, when its layer is loaded and a Vulkan program
  *                 presents: Shift+F12, a hotkey of kernelbase's closer, which MangoHud reads as F12
  *   TECLADO       an on-screen keyboard; its keys go to the focused window as key events
- *   MOUSE         the pad as pointer on or off (native/hw_pad.c), for this run only
+ *   RIGHT STICK MOUSE  05.22: per program, off by default ("rstickmouse.<exe>=on"): the right stick as mouse
+ *                 (native/hw_pad.c), in game mode too, and the game no longer reads that stick; with SWAP
+ *                 STICKS it is the left stick that is the mouse
  *   CURSOR        W261: whether the sink draws the pointer, per program: game (ps5drv's rule), always or
  *                 hidden, saved in C:\orbis\overlay.ini ("cursor.<exe>=..."; game without a line)
  *   ESTIRAR       W266: the picture fills the whole output, no black bars, per program ("stretch.<exe>=on";
@@ -68,7 +70,6 @@
 #include "pw_overlay_profiles.h"
 
 extern void pw_hw_pad_key(uint32_t vk,int down);     /* native/hw_pad.c */
-extern void pw_hw_pad_set_mouse(int on);
 extern void pw_hw_cursor_moved(void);                /* the sink shows the last frame again */
 extern int pw_hw_overlay_exit_title(int ask);        /* native/wine_hardware.c */
 extern void pw_hw_sink_stats(unsigned *vk_tenths,int *vk_fresh,unsigned *frames_tenths,unsigned *avg_us,
@@ -164,7 +165,7 @@ static const char *const strings[LANGS][STRINGS]={
         [S_PROFILE_NEXT]="PERFIL ELEGIDO: PRÓXIMO INICIO",
         [S_PROFILE_SESSION]="ACCIÓN SOBRE LA SESIÓN / VENTANA ACTUAL",
         [S_PROFILE_EMPTY]="Elegir o agregar EXE",
-        [S_ENTRY_EXIT]="SALIR",[S_ENTRY_STATS]="ESTADÍSTICAS",[S_ENTRY_KEYBOARD]="TECLADO",[S_ENTRY_MOUSE]="MOUSE",
+        [S_ENTRY_EXIT]="SALIR",[S_ENTRY_STATS]="ESTADÍSTICAS",[S_ENTRY_KEYBOARD]="TECLADO",[S_ENTRY_MOUSE]="MOUSE STICK DERECHO",
         [S_ENTRY_CONTROL]="CONTROL",
         [S_SEC_PERF]="RENDIMIENTO",[S_SEC_GRAPHICS]="GRÁFICOS",[S_SEC_CONTROLS]="CONTROLES",[S_SEC_SYSTEM]="SISTEMA",
         [S_ITEM_LANG]="IDIOMA",[S_ITEM_EXIT]="CERRAR EL PROGRAMA",[S_ITEM_EXIT_ALONE]="VOLVER AL ESCRITORIO",
@@ -204,8 +205,8 @@ static const char *const strings[LANGS][STRINGS]={
                            "QUEDÓ VISIBLE: MIRALO EN PANTALLA. LO QUE SE EDITA EN MANGOJUICE VALE PARA TODO HUD.",
         [S_HELP_KEYBOARD]="UN TECLADO EN PANTALLA PARA LA VENTANA CON EL FOCO. CUADRADO BORRA, TRIÁNGULO ESPACIO, L1 R1 "
                           "MUEVEN, L2 MAYÚSCULA, R2 SÍMBOLOS, OPTIONS ENTER, CÍRCULO CIERRA.",
-        [S_HELP_MOUSE]="EL STICK Y EL TOUCHPAD COMO PUNTERO, CLIC Y RUEDA. APAGADO, SIGUEN LAS TECLAS Y LOS PERFILES DEL "
-                       "MANDO. VALE HASTA CERRAR LA APP.",
+        [S_HELP_MOUSE]="EL STICK DERECHO MUEVE EL MOUSE PARA ESTE EXE, TAMBIÉN EN MODO JUEGO, Y EL JUEGO DEJA DE LEER ESE "
+                       "STICK. EL TOUCHPAD SIGUE COMO MOUSE. CON INTERCAMBIAR STICKS, EL MOUSE PASA AL STICK IZQUIERDO.",
         [S_HELP_CONTROL]="GENÉRICO: SIGUEN TECLAS Y PERFILES. XBOX 360 Y ONE: UN MANDO XBOX PARA XINPUT. DUALSENSE: UN "
                          "DUALSENSE CRUDO. EL ARRANQUE DEL PROGRAMA LO ESPERA; SI NO CAMBIA, REINICIÁ EL JUEGO.",
         [S_HELP_CONFIG]="EL IDIOMA DEL OVERLAY, GUARDADO EN C:\\ORBIS\\OVERLAY.INI. SE APLICA EN EL MOMENTO.",
@@ -226,8 +227,8 @@ static const char *const strings[LANGS][STRINGS]={
         [S_ITEM_KEYMAP]="MAPEO DE TECLAS",
         [S_HELP_KEYMAP]="UNA TECLA O UN CLIC DEL MOUSE PARA CADA BOTÓN Y DIRECCIÓN DE STICK DEL MANDO, POR PROGRAMA, PARA "
                         "JUEGOS QUE SOLO LEEN TECLADO Y MOUSE. SE GUARDA EN C:\\ORBIS\\PADMAPS.",
-        [S_KM_HELP]="CON UNA TECLA ASIGNADA, LOS BOTONES VACÍOS NO HACEN NADA Y EL STICK IZQUIERDO MANDA LAS FLECHAS (AUTO). "
-                    "UN PROGRAMA QUE LEE EL MANDO POR XINPUT RECIBE EL MANDO, NO LAS TECLAS.",
+        [S_KM_HELP]="CON UNA TECLA ASIGNADA, LOS BOTONES VACÍOS NO HACEN NADA Y EL STICK IZQUIERDO MANDA WASD (AUTO). "
+                    "CON XINPUT (MODO JUEGO) LOS BOTONES CON TECLA MANDAN SU TECLA Y EL JUEGO RECIBE EL RESTO DEL MANDO.",
         [S_KM_PICK_HELP]="LA TECLA O EL BOTÓN DEL MOUSE QUEDA APRETADO MIENTRAS SE MANTIENE EL BOTÓN DEL MANDO; EL CLIC VA "
                          "DONDE ESTÁ LA FLECHA. LA RUEDA DA UN PASO POR PULSACIÓN. OPTIONS GUARDA.",
         [S_KM_FOOT]="X: ASIGNAR    CUADRADO: QUITAR    TRIÁNGULO: PREDETERMINADO    O: VOLVER",
@@ -267,7 +268,7 @@ static const char *const strings[LANGS][STRINGS]={
         [S_PROFILE_NEXT]="SELECTED PROFILE: NEXT START",
         [S_PROFILE_SESSION]="ACTION ON THE CURRENT SESSION / WINDOW",
         [S_PROFILE_EMPTY]="Choose or add EXE",
-        [S_ENTRY_EXIT]="EXIT",[S_ENTRY_STATS]="STATISTICS",[S_ENTRY_KEYBOARD]="KEYBOARD",[S_ENTRY_MOUSE]="MOUSE",
+        [S_ENTRY_EXIT]="EXIT",[S_ENTRY_STATS]="STATISTICS",[S_ENTRY_KEYBOARD]="KEYBOARD",[S_ENTRY_MOUSE]="RIGHT STICK MOUSE",
         [S_ENTRY_CONTROL]="CONTROLLER",
         [S_SEC_PERF]="PERFORMANCE",[S_SEC_GRAPHICS]="GRAPHICS",[S_SEC_CONTROLS]="CONTROLS",[S_SEC_SYSTEM]="SYSTEM",
         [S_ITEM_LANG]="LANGUAGE",[S_ITEM_EXIT]="CLOSE THE PROGRAM",[S_ITEM_EXIT_ALONE]="BACK TO THE DESKTOP",
@@ -307,8 +308,8 @@ static const char *const strings[LANGS][STRINGS]={
                            "WHETHER IT SHOWS: CHECK THE SCREEN. MANGOJUICE EDITS APPLY TO EVERY HUD.",
         [S_HELP_KEYBOARD]="AN ON-SCREEN KEYBOARD FOR THE FOCUSED WINDOW. SQUARE DELETES, TRIANGLE SPACE, L1 R1 MOVE, "
                           "L2 SHIFT, R2 SYMBOLS, OPTIONS ENTER, CIRCLE CLOSES.",
-        [S_HELP_MOUSE]="THE STICK AND THE TOUCHPAD AS POINTER, CLICKS AND WHEEL. WHEN OFF, THE PAD'S KEYS AND KEY "
-                       "PROFILES STAY. IT LASTS UNTIL THE APP CLOSES.",
+        [S_HELP_MOUSE]="THE RIGHT STICK MOVES THE MOUSE FOR THIS EXE, IN GAME MODE TOO, AND THE GAME STOPS READING THAT "
+                       "STICK. THE TOUCHPAD STAYS A MOUSE. WITH SWAP STICKS, THE MOUSE MOVES TO THE LEFT STICK.",
         [S_HELP_CONTROL]="GENERIC: PAD KEYS AND PROFILES STAY. XBOX 360 AND ONE: AN XBOX PAD FOR XINPUT. DUALSENSE: A RAW "
                          "DUALSENSE. THE PROGRAM'S START WAITS FOR IT; IF IT DOES NOT CHANGE, RESTART THE GAME.",
         [S_HELP_CONFIG]="THE OVERLAY'S LANGUAGE, SAVED IN C:\\ORBIS\\OVERLAY.INI. IT APPLIES AT ONCE.",
@@ -329,8 +330,8 @@ static const char *const strings[LANGS][STRINGS]={
         [S_ITEM_KEYMAP]="KEY MAPPING",
         [S_HELP_KEYMAP]="A KEY OR A MOUSE CLICK FOR EACH BUTTON AND STICK DIRECTION OF THE PAD, PER PROGRAM, FOR GAMES "
                         "THAT READ ONLY THE KEYBOARD AND MOUSE. SAVED IN C:\\ORBIS\\PADMAPS.",
-        [S_KM_HELP]="ONCE A KEY IS SET, EMPTY BUTTONS DO NOTHING AND THE LEFT STICK SENDS THE ARROWS (AUTO). A PROGRAM "
-                    "THAT READS THE PAD THROUGH XINPUT GETS THE PAD, NOT THE KEYS.",
+        [S_KM_HELP]="ONCE A KEY IS SET, EMPTY BUTTONS DO NOTHING AND THE LEFT STICK SENDS WASD (AUTO). A PROGRAM "
+                    "READING XINPUT (GAME MODE) GETS A MAPPED BUTTON'S KEY AND THE REST OF THE PAD.",
         [S_KM_PICK_HELP]="THE KEY OR MOUSE BUTTON STAYS DOWN WHILE THE PAD BUTTON IS HELD; A CLICK LANDS WHERE THE POINTER "
                          "IS. THE WHEEL TURNS ONE NOTCH PER PRESS. OPTIONS SAVES.",
         [S_KM_FOOT]="X: ASSIGN    SQUARE: CLEAR    TRIANGLE: DEFAULT    O: BACK",
@@ -375,7 +376,7 @@ static int section_count(int sec)
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t once=PTHREAD_ONCE_INIT;
 /* 04.31: section and item are the rail's and the section's selection; focus says which of the two the pad moves */
-static int view,section,item,focus,stats_on,mouse_on=1,pad_type,type_choice,title_alone;
+static int view,section,item,focus,stats_on,pad_type,type_choice,title_alone;
 static int kb_row,kb_col,kb_page,kb_shift;
 static uint32_t held;       /* buttons down at the last read */
 static int swallow;         /* after closing: the pad stays here until every button is up */
@@ -446,7 +447,7 @@ static int profile_caret;
 static void reset_choices(void);
 
 /* overlay.ini: cursor, stretch, fpslimit, framegen; 04.26: pad (a TYPE_, -1 without a line) */
-static struct {char name[64];int mode,stretch,fps,fg,pad,swapsticks,swapbuttons;} cursor_saved[CURSOR_SAVED];
+static struct {char name[64];int mode,stretch,fps,fg,pad,swapsticks,swapbuttons,rsmouse;} cursor_saved[CURSOR_SAVED];
 static unsigned input_options; /* atomically published; no file reads in pad polling */
 static volatile int stretch_on;      /* W266: read by the sink without the lock */
 static int cursor_saved_count;
@@ -523,6 +524,7 @@ static int cursor_slot(const char *name,int add)
     cursor_saved[cursor_saved_count].fps=FPS_DEFAULT;cursor_saved[cursor_saved_count].fg=0;
     cursor_saved[cursor_saved_count].pad=-1;
     cursor_saved[cursor_saved_count].swapsticks=cursor_saved[cursor_saved_count].swapbuttons=0;
+    cursor_saved[cursor_saved_count].rsmouse=0;
     return cursor_saved_count++;
 }
 
@@ -557,6 +559,12 @@ static void read_config(void)
             if((strcmp(eq+1,"on") && strcmp(eq+1,"off")) || (slot=cursor_slot(line+(sticks?11:12),1))<0) continue;
             if(sticks) cursor_saved[slot].swapsticks=!strcmp(eq+1,"on");
             else cursor_saved[slot].swapbuttons=!strcmp(eq+1,"on");
+            continue;
+        }
+        if(!strncmp(line,"rstickmouse.",12) && (eq=strrchr(line,'='))) {  /* 05.22 */
+            *eq=0;
+            if((strcmp(eq+1,"on") && strcmp(eq+1,"off")) || (slot=cursor_slot(line+12,1))<0) continue;
+            cursor_saved[slot].rsmouse=!strcmp(eq+1,"on");
             continue;
         }
         if(!strncmp(line,"stretch.",8) && (eq=strrchr(line,'=')) && eq>line+8) {  /* W266 */
@@ -618,6 +626,7 @@ static int write_config(int new_lang)
         if(ok && cursor_saved[i].stretch) ok=fprintf(file,"stretch.%s=on\n",cursor_saved[i].name)>0;  /* W266 */
         if(ok && cursor_saved[i].swapsticks) ok=fprintf(file,"swapsticks.%s=on\n",cursor_saved[i].name)>0;
         if(ok && cursor_saved[i].swapbuttons) ok=fprintf(file,"swapbuttons.%s=on\n",cursor_saved[i].name)>0;
+        if(ok && cursor_saved[i].rsmouse) ok=fprintf(file,"rstickmouse.%s=on\n",cursor_saved[i].name)>0;
         /* 04.18: 30 is the default and writes no line; off does */
         if(ok && cursor_saved[i].fps!=FPS_DEFAULT)
             ok=fprintf(file,"fpslimit.%s=%s\n",cursor_saved[i].name,fps_words[fps_index(cursor_saved[i].fps)])>0;
@@ -749,11 +758,12 @@ static int cursor_apply(const char *why)
     int fps=slot>=0?cursor_saved[slot].fps:name[0]?FPS_DEFAULT:0;
     int fg=slot>=0 && cursor_saved[slot].fg;  /* stage 5 */
     unsigned remap=slot>=0?((cursor_saved[slot].swapsticks?PW_PAD_SWAP_STICKS:0)|
-                            (cursor_saved[slot].swapbuttons?PW_PAD_SWAP_BUTTONS:0)):0;
+                            (cursor_saved[slot].swapbuttons?PW_PAD_SWAP_BUTTONS:0)|
+                            (cursor_saved[slot].rsmouse?PW_PAD_RSTICK_MOUSE:0)):0;
     unsigned previous_remap=__atomic_exchange_n(&input_options,remap,__ATOMIC_RELAXED);
     if(previous_remap!=remap)
-        fprintf(stderr,"PWPAD remap program=%s sticks=%d buttons=%d why=%s\n",name[0]?name:"-",
-                !!(remap&PW_PAD_SWAP_STICKS),!!(remap&PW_PAD_SWAP_BUTTONS),why);
+        fprintf(stderr,"PWPAD remap program=%s sticks=%d buttons=%d rstick_mouse=%d why=%s\n",name[0]?name:"-",
+                !!(remap&PW_PAD_SWAP_STICKS),!!(remap&PW_PAD_SWAP_BUTTONS),!!(remap&PW_PAD_RSTICK_MOUSE),why);
     pad_apply(why);  /* 04.26: CONTROL follows the program */
     if(strcmp(name,cursor_program)) {
         extern void pw_vk_perf_flush(const char *) __attribute__((weak));
@@ -794,6 +804,7 @@ static int profile_value(int field)
     case IT_STRETCH:return cursor_saved[slot].stretch;
     case IT_SWAPSTICKS:return cursor_saved[slot].swapsticks;
     case IT_SWAPBUTTONS:return cursor_saved[slot].swapbuttons;
+    case IT_MOUSE:return cursor_saved[slot].rsmouse;
     case IT_CONTROL:return cursor_saved[slot].pad>=0?cursor_saved[slot].pad:profile_default_pad;
     }
     return 0;
@@ -813,6 +824,7 @@ static int profile_store(int field,int value)
     case IT_STRETCH:cursor_saved[slot].stretch=value;break;
     case IT_SWAPSTICKS:cursor_saved[slot].swapsticks=value;break;
     case IT_SWAPBUTTONS:cursor_saved[slot].swapbuttons=value;break;
+    case IT_MOUSE:cursor_saved[slot].rsmouse=value;break;
     case IT_CONTROL:cursor_saved[slot].pad=value;break;
     default:return 0;
     }
@@ -916,6 +928,19 @@ static void pad_wait(const char *program,int want)
             program,type_words[want],ready,(unsigned long long)(waited/1000),ready?PAD_SETTLE_US/1000:0,state&1,
             state>>1&1,state>>4);
 }
+/* ALPHA-4 04.44 (GTA III run-0004/0005): changing CONTROL replaces the pad device, winebus restarts and the service
+ * manager starts services.exe as a guest. As "the last program opened" it took over: the overlay applied its empty
+ * profile (CONTROL generic again, frame generation off, stretch off: the square picture), and every later change for
+ * the game was saved with live=0 (stretch, swap sticks: the stick cursor stayed on the left). Wine's own service and
+ * device hosts never have a window in front, so their start and exit leave the program in front, its profile and the
+ * pad type as they are (no "app starting" pointer, no pad wait either). */
+static int program_background(const char *base)
+{
+    static const char *const hosts[]={"services.exe","winedevice.exe","plugplay.exe","rpcss.exe","svchost.exe",
+                                      "wineboot.exe","winemenubuilder.exe","conhost.exe"};
+    for(unsigned i=0;i<sizeof(hosts)/sizeof(hosts[0]);i++) if(!strcasecmp(base,hosts[i])) return 1;
+    return 0;
+}
 void pw_hw_overlay_program(const char *exe,int load);
 void pw_hw_overlay_program(const char *exe,int load)
 {
@@ -923,6 +948,10 @@ void pw_hw_overlay_program(const char *exe,int load)
     int changed,want;
     for(const char *at=exe;at && *at;at++) if(*at=='\\' || *at=='/') base=at+1;
     if(!base || !base[0]) return;
+    if(program_background(base)) {
+        if(pw_trace_on()) fprintf(stderr,"PWOVERLAY program %s %s: background host, profile kept\n",base,load?"start":"exit");
+        return;
+    }
     pthread_once(&once,init);
     pthread_mutex_lock(&lock);
     for(int i=0;i<program_count;i++)
@@ -1378,7 +1407,7 @@ static int map_any(int first,int last)
     return 0;
 }
 /* lock held: what a row without a key does, as hw_pad.c would with the pending file: the left stick is the pointer with
- * "stick = mouse" (and no direction set), otherwise it sends the arrows once the profile has a key; the right stick is
+ * "stick = mouse" (and no direction set), otherwise it sends WASD once the profile has a key; the right stick is
  * mouse look with "rstick = mouse" (and no direction set) */
 static int map_left_mouse(void)
 {
@@ -1392,7 +1421,7 @@ static int map_right_mouse(void)
     map_base_value(map_base,"rstick",value,sizeof(value));
     return !strcmp(value,"mouse") && !map_any(MAP_RS_UP,MAP_RS_RIGHT);
 }
-static int map_auto_arrows(void)
+static int map_auto_wasd(void)
 {
     char value[16];
     map_base_value(map_base,"stick",value,sizeof(value));
@@ -1588,10 +1617,9 @@ static int panel_input(uint32_t pressed,uint32_t nav)
         break;
     case IT_KEYBOARD: view=VIEW_KEYBOARD;kb_row=1;kb_col=0;kb_page=0;kb_shift=0;if(pw_trace_on()) fprintf(stderr,"PWOVERLAY keyboard\n");break;
     case IT_KEYMAP: map_open();break;  /* 04.36 */
-    case IT_MOUSE: mouse_on=!mouse_on;pw_hw_pad_set_mouse(mouse_on);break;
     case IT_CURSOR: cursor_choose();break;
     case IT_STRETCH: stretch_toggle();break;
-    case IT_SWAPSTICKS: case IT_SWAPBUTTONS: profile_store(it,!profile_value(it));break;
+    case IT_SWAPSTICKS: case IT_SWAPBUTTONS: case IT_MOUSE: profile_store(it,!profile_value(it));break;
     case IT_RENDER:
         if(render_unavailable()) {
             set_toast(str(S_T_RENDER_64));
@@ -2054,7 +2082,7 @@ static void draw_panel(const struct surface *s,int alone,int hud)
             slider(s,cx+16,cw-32,y+44,names,n,pending>=0 && pending<n?pending:current,current);
         } else if(kind==KIND_TOGGLE) {
             if(it==IT_STATS && hud) text(s,right-text_width("MANGOHUD",2),y+15,"MANGOHUD",C_ON,2);
-            else toggle(s,right,y+11,it==IT_STATS?stats_on:it==IT_MOUSE?mouse_on:profile_value(it));
+            else toggle(s,right,y+11,it==IT_STATS?stats_on:profile_value(it));
         } else text(s,right-text_width(">",2),y+15,">",selected?C_TEXT:C_DIM,2);
         y+=rh;
         fill(s,cx,y+GAP/2,cw,1,C_ITEM);
@@ -2065,7 +2093,7 @@ static void draw_panel(const struct surface *s,int alone,int hud)
     fill(s,x0+EDGE,foot+2,W-EDGE,FOOT_H-2,C_RAIL);
     {
         int it=section_items[section][in_items && item<count?item:0];
-        int scoped=it==IT_FPS || it==IT_FRAMEGEN || it==IT_RENDER || it==IT_STRETCH || it==IT_CONTROL || it==IT_KEYMAP || it==IT_CURSOR || it==IT_SWAPSTICKS || it==IT_SWAPBUTTONS;
+        int scoped=it==IT_FPS || it==IT_FRAMEGEN || it==IT_RENDER || it==IT_STRETCH || it==IT_CONTROL || it==IT_KEYMAP || it==IT_CURSOR || it==IT_SWAPSTICKS || it==IT_SWAPBUTTONS || it==IT_MOUSE;
         const char *scope=scoped?str(it==IT_RENDER || !profile_live()?S_PROFILE_NEXT:S_PROFILE_NOW):str(S_PROFILE_SESSION);
         text(s,x0+16,foot+10,scope,C_EDGE,1);
         if(!scoped && cursor_program[0]) text(s,x0+16,foot+23,cursor_program,C_DIM,1);
@@ -2405,9 +2433,9 @@ static void draw_mapper(const struct surface *s)
         else if(map_key[i][0]) {value=pick_label(map_key[i],buffer,sizeof(buffer));colour=strcmp(map_key[i],map_saved[i])?C_EDGE:C_TEXT;}
         else if(map_saved[i][0]) {value="--";colour=C_EDGE;}
         else if(i>=MAP_LS_UP && i<=MAP_LS_RIGHT && map_left_mouse()) value=str(S_KM_MOUSE);
-        else if(i>=MAP_LS_UP && i<=MAP_LS_RIGHT && map_auto_arrows()) {
-            static const int arrows[4]={S_KEY_UP,S_KEY_DOWN,S_KEY_LEFT,S_KEY_RIGHT};
-            snprintf(line,sizeof(line),"%s: %s",str(S_KM_AUTO),str(arrows[i-MAP_LS_UP]));value=line;
+        else if(i>=MAP_LS_UP && i<=MAP_LS_RIGHT && map_auto_wasd()) {
+            static const char *keys[4]={"W","S","A","D"};
+            snprintf(line,sizeof(line),"%s: %s",str(S_KM_AUTO),keys[i-MAP_LS_UP]);value=line;
         } else if(i>=MAP_RS_UP && i<=MAP_RS_RIGHT && map_right_mouse()) value=str(S_KM_MOUSE);
         else value="--";
         text(s,right-text_width(value,2),y+4,value,colour,2);

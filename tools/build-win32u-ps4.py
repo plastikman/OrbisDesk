@@ -3697,6 +3697,25 @@ manifest['revisions'].append({'path':'dlls/win32u/vulkan.c + ps5drv.c',
 
 target=overlay/'dlls/win32u/freetype.c'
 target.write_text(target.read_text().replace('dlclose(ft_handle);','/* Static FreeType: no dynamic library handle to close. */'))
+# 05.18 (GTA IV slowdown after the first touchpad move, 05.17 run-0169/0170): every thread with a window has its own
+# wake socket (native/hw_pad.c wake_all writes them all) but the input queue is one. The thread that loses the race
+# drains its socket and finds no event; returning FALSE then leaves QS_DRIVER set with the fd's POLLIN off
+# (server/queue.c set_queue_mask clears and re-arms them only for a drained driver), so its waits return at once
+# and it spins for good, 1 ms per round in the drain's receive timeout. A drained wake counts as drained.
+revise('dlls/win32u/ps5drv.c','''    UINT processed = 0;
+''','''    UINT processed = 0;
+    BOOL woken = FALSE;
+''','05.18: a drained wake socket re-arms the queue fd')
+revise('dlls/win32u/ps5drv.c','''        if (fd != -1) while (read( fd, buffer, sizeof(buffer) ) > 0) {}
+''','''        if (fd != -1) while (read( fd, buffer, sizeof(buffer) ) > 0) woken = TRUE;
+''','05.18: a drained wake socket re-arms the queue fd')
+revise('dlls/win32u/ps5drv.c','''    return processed != 0;
+}
+
+static BOOL ps5_GetCursorPos''','''    return processed != 0 || woken;
+}
+
+static BOOL ps5_GetCursorPos''','05.18: a drained wake socket re-arms the queue fd')
 makefile=(UNIX/'Makefile').read_text().splitlines()
 def recipe(target):
     index=next((i for i,line in enumerate(makefile) if line.startswith(target+': ') and i+1<len(makefile)

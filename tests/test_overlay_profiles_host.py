@@ -7,8 +7,17 @@ r=Path(__file__).resolve().parents[1]
 parser=argparse.ArgumentParser();parser.add_argument('--preview-dir',type=Path);args=parser.parse_args()
 source=r/'native/hw_overlay.c';text=source.read_text()
 pad=(r/'native/hw_pad.c').read_text()
+assert re.search(r"stick_defaults\[\]\s*=\s*\{\s*\{STICK_UP,'W'\},\s*\{STICK_DOWN,'S'\},\s*\{STICK_LEFT,'A'\},\s*\{STICK_RIGHT,'D'\}\s*\}",pad)
+smk=(r/'fixtures/padmaps/SuperMarioKart.exe.ini').read_text()
+assert all(f"stick_{direction} = {key}" in smk for direction,key in (("up","up"),("down","down"),("left","left"),("right","right")))
 poll=pad[pad.index('static int poll_controller('):pad.index('static int poll_mouse(')]
-assert poll.index('pw_hw_overlay_pad(&data)')<poll.index('pw_pad_remap(&data,')<poll.index('pad_last=data;')<poll.index('int dx=')
+assert poll.index('pw_hw_overlay_pad(&data)')<poll.index('pw_pad_remap(&data,')<poll.index('pw_pad_game_view(&game,')<poll.index('pad_last=game;')<poll.index('int dx=')
+# 05.22: RIGHT STICK MOUSE drives the W248 mouse-look path (in game mode too) and stops the wheel/rstick keys
+assert 'int rs_mouse=rstick_mouse || (input&PW_PAD_RSTICK_MOUSE);' in poll and 'if(rs_mouse && !mouse_off) {' in poll
+# 05.23: mapped buttons send keys in game mode too and are hidden from the state games read
+assert poll.index('pw_pad_game_view(&game,')<poll.index('pw_pad_hide_buttons(&game,profile_buttons);')<poll.index('pad_last=game;')
+assert 'for(unsigned i=0;profile_active && i<profile_count;i++) {' in poll and 'profile_active && !game_mode && i<profile_count' not in poll
+assert 'if(!rs_mouse) stick|=' in poll and '!mouse_off && !rs_mouse && abs(ry)>DEADZONE' in poll and 'rstick_mouse &&' not in poll
 assert pad.count('pw_pad_remap(')==1
 code=r'''
 #include <assert.h>
@@ -107,6 +116,16 @@ static void tests(void){
  assert(profile_select("left4dead2.exe"));reply_get();fps_choice=2;fps_choose();assert(fps_limit==60);
  profile_store(IT_SWAPSTICKS,1);assert(pw_hw_overlay_input_options()==PW_PAD_SWAP_STICKS);
  fail_rename=1;assert(!profile_store(IT_SWAPSTICKS,0));assert(pw_hw_overlay_input_options()==PW_PAD_SWAP_STICKS);fail_rename=0;
+ /* 05.22: RIGHT STICK MOUSE replaces the session MOUSE toggle: per EXE, off by default, applied live with swap sticks,
+  * saved as rstickmouse.<exe>=on and read back; a failed save keeps the live option. */
+ assert(!profile_value(IT_MOUSE));
+ assert(profile_store(IT_MOUSE,1));assert(pw_hw_overlay_input_options()==(PW_PAD_SWAP_STICKS|PW_PAD_RSTICK_MOUSE));
+ expect_file(CONFIG_FILE,"rstickmouse.left4dead2.exe=on");
+ fail_rename=1;assert(!profile_store(IT_MOUSE,0));assert(pw_hw_overlay_input_options()&PW_PAD_RSTICK_MOUSE);fail_rename=0;
+ {int n=cursor_saved_count;memset(cursor_saved,0,sizeof(cursor_saved));cursor_saved_count=0;read_config();
+  int s=cursor_slot("left4dead2.exe",0);assert(cursor_saved_count==n && s>=0 && cursor_saved[s].rsmouse && cursor_saved[s].swapsticks);}
+ assert(cursor_slot("hl2.exe",0)>=0 && !cursor_saved[cursor_slot("hl2.exe",0)].rsmouse);
+ assert(profile_store(IT_MOUSE,0));assert(pw_hw_overlay_input_options()==PW_PAD_SWAP_STICKS);
  fail_rename=1;fps_choice=0;fps_choose();assert(fps_limit==60);fail_rename=0;
  /* Header/list navigation and internal filtering; list order remains fixed on guest exit. */
  cursor_slot("wfm.exe",1);cursor_slot("explorer.exe",1);focus=FOCUS_ITEMS;section=SEC_PERF;item=0;
@@ -131,6 +150,23 @@ static void tests(void){
  assert(!strcmp(profile_history.rows[0].name,"crashes.exe") && cursor_slot("crashes.exe",0)<0);
  desktop_front=1;view=VIEW_PANEL;profile_editor_begin();assert(!strcmp(edit_program,"crashes.exe"));reply_get();
  expect_file(CONFIG_FILE,"profile.crashes.exe=0");
+ /* ALPHA-4 04.44 (GTA III run-0004/0005): CONTROL's device change starts services.exe; a background host must not
+  * take the live profile (stretch off, CONTROL generic) nor turn the game's later changes into live=0 saves. */
+ desktop_front=0;view=VIEW_PANEL;
+ pw_hw_overlay_program("C:\\Games\\gta3.exe",1);profile_editor_begin();assert(!strcmp(edit_program,"gta3.exe"));reply_get();
+ stretch_toggle();type_choice=TYPE_X360;pad_choose();assert(stretch_on && pad_type==TYPE_X360 && profile_live());
+ unsigned gta_serial=program_serial;
+ const char *hosts[]={"C:\\windows\\system32\\services.exe","winedevice.exe","PLUGPLAY.EXE","svchost.exe","conhost.exe"};
+ for(unsigned i=0;i<sizeof(hosts)/sizeof(hosts[0]);i++) {
+  pw_hw_overlay_program(hosts[i],1);
+  assert(stretch_on && pad_type==TYPE_X360 && !strcmp(cursor_program,"gta3.exe") && !strcmp(programs[program_count-1],"gta3.exe"));
+  assert(program_serial==gta_serial && profile_live() && strcasecmp(profile_history.rows[0].name,"services.exe"));
+ }
+ /* the swap sticks toggle (the stick cursor on the right stick) still applies at once to the game */
+ profile_store(IT_SWAPSTICKS,1);assert(pw_hw_overlay_input_options()&PW_PAD_SWAP_STICKS);
+ stretch_toggle();assert(!stretch_on);stretch_toggle();assert(stretch_on);
+ pw_hw_overlay_program("services.exe",0);assert(stretch_on && !strcmp(cursor_program,"gta3.exe"));
+ pw_hw_overlay_program("C:\\Games\\gta3.exe",0);assert(!stretch_on && strcmp(cursor_program,"gta3.exe"));
  puts("PASS: real overlay profile isolation, failure rollback, offline renderer RPC, crash history, architecture, internal filtering, navigation, local OSK and keymap isolation");
 }
 static void ppm(const char *path,const struct surface *s){FILE *f=fopen(path,"wb");assert(f);fprintf(f,"P6\n%d %d\n255\n",s->width,s->height);for(int y=0;y<s->height;y++)for(int x=0;x<s->width;x++){uint32_t c=s->pixels[y*s->pitch+x];unsigned char rgb[]={c>>16,c>>8,c};fwrite(rgb,1,3,f);}fclose(f);}
@@ -157,7 +193,7 @@ def run(d):
     inc=d/'include/orbis';inc.mkdir(parents=True,exist_ok=True)
     (inc/'libkernel.h').write_text('#include <stdint.h>\n#include <sys/types.h>\nuint64_t sceKernelGetProcessTime(void);size_t sceKernelGetDirectMemorySize(void);int sceKernelAvailableDirectMemorySize(void);\n')
     buttons=sorted(set(re.findall(r'ORBIS_PAD_BUTTON_\w+',text)))
-    (inc/'Pad.h').write_text('typedef struct {unsigned buttons;int connected;struct {unsigned char x,y;} leftStick,rightStick;unsigned char unrelated[32];} OrbisPadData;\n'+''.join('#define %s (1u<<%d)\n'%(name,i) for i,name in enumerate(buttons)))
+    (inc/'Pad.h').write_text('typedef struct {unsigned buttons;int connected;struct {unsigned char x,y;} leftStick,rightStick;struct {unsigned char l2,r2;} analogButtons;unsigned char unrelated[32];} OrbisPadData;\n'+''.join('#define %s (1u<<%d)\n'%(name,i) for i,name in enumerate(buttons)))
     (d/'check.c').write_text(code)
     subprocess.run(['cc','-std=gnu11','-O1','-g','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-no-pie','-Wl,--gc-sections','-I'+str(d/'include'),'-I'+str(r/'native'),'-I'+str(r/'platform/ps4'),str(d/'check.c'),'-lpthread','-o',str(d/'check')],check=True)
     subprocess.run([str(d/'check')]+(['preview'] if args.preview_dir else []),cwd=d,check=True,timeout=30)

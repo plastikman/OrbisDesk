@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
@@ -340,6 +341,112 @@ int main(int argc, char** argv) {
   terms = StoreSearchTerms("Need for Speed: Underground 2 - Deluxe Edition", "E:\\PC\\NFS\\speed2.exe", true);
   CHECK(terms.size() == 3 && terms[0] == "Need for Speed: Underground 2 - Deluxe Edition" &&
         terms[1] == "Need for Speed: Underground 2" && terms[2] == "Need for Speed");
+
+  // the recursive search (2026-11-29): E:\PC\<group>\<game>, an Unreal game's Binaries\Win64, redistributables
+  // and installers left out, a link never followed, a game already listed (by another exe) not offered again
+  {
+    const std::string pc = roots.usb[1] + "/PC";
+    Mkdirs(pc + "/00 Demo/VirtuaFighter3/data");
+    Mkdirs(pc + "/Shooters/Unreal Thing/Binaries/Win64");
+    Mkdirs(pc + "/Shooters/Unreal Thing/Engine/Extras/Redist");
+    Mkdirs(pc + "/Redistributables/DirectX");
+    Mkdirs(pc + "/_CommonRedist/vcredist/2010");
+    Mkdirs(pc + "/__MACOSX/Ghost");
+    Mkdirs(pc + "/Listed Game");
+    Mkdirs(pc + "/a/b/c/d/e/f/Too Deep");
+    Write(pc + "/00 Demo/VirtuaFighter3/VF3.exe", Exe(false, "", "") + std::string(3000, 'x'));
+    Write(pc + "/00 Demo/VirtuaFighter3/data/cover.jpg", "jpg");
+    Write(pc + "/00 Demo/VirtuaFighter3/VF3GameCover.PNG", "png");
+    Write(pc + "/00 Demo/VirtuaFighter3/backcover.txt", "x");
+    Write(pc + "/Shooters/Unreal Thing/Binaries/Win64/Thing-Win64-Shipping.exe", Exe(true, "ProductName", "Unreal Thing"));
+    Write(pc + "/Shooters/Unreal Thing/Engine/Extras/Redist/UE4PrereqSetup_x64.exe", Exe(true, "", ""));
+    Write(pc + "/Redistributables/DirectX/game.exe", Exe(false, "ProductName", "Not a game"));
+    Write(pc + "/_CommonRedist/vcredist/2010/game.exe", Exe(false, "ProductName", "Not a game either"));
+    Write(pc + "/__MACOSX/Ghost/ghost.exe", Exe(false, "ProductName", "Ghost"));
+    Write(pc + "/Listed Game/game.exe", Exe(false, "ProductName", "Listed Game"));
+    Write(pc + "/Listed Game/launcher.exe", Exe(false, "ProductName", "Listed Game Launcher"));
+    Write(pc + "/a/b/c/d/e/f/Too Deep/deep.exe", Exe(false, "ProductName", "Too Deep"));
+    // a link back up the tree: never followed (it would loop) and never a game of its own
+    CHECK(symlink(pc.c_str(), (pc + "/Shooters/loop").c_str()) == 0);
+    auto deep = FindNonSteamGames({LowerAscii("E:\\PC\\Listed Game\\launcher.exe")}, {roots.usb[1] + "/Steam Games"});
+    bool vf3 = false, unreal = false, nfs = false;
+    for (const auto& f : deep) {
+      if (f.program == "E:\\PC\\00 Demo\\VirtuaFighter3\\VF3.exe" && f.name == "VirtuaFighter3" && f.folder == "E:\\PC\\00 Demo\\VirtuaFighter3") vf3 = true;
+      if (f.program == "E:\\PC\\Shooters\\Unreal Thing\\Binaries\\Win64\\Thing-Win64-Shipping.exe" && f.name == "Unreal Thing" && f.arch == "x64") unreal = true;
+      if (f.program == "E:\\Games\\NFS Most Wanted\\speed.exe") nfs = true;
+      CHECK(f.name != "Not a game" && f.name != "Not a game either" && f.name != "Ghost" && f.name.find("Listed Game") == std::string::npos &&
+            f.name != "Too Deep" && f.program.find("\\loop\\") == std::string::npos && f.program.find("Prereq") == std::string::npos);
+    }
+    if (!(vf3 && unreal && nfs))
+      for (const auto& f : deep) fprintf(stderr, "deep [%s] [%s] [%s]\n", f.name.c_str(), f.program.c_str(), f.folder.c_str());
+    CHECK(vf3 && unreal && nfs && deep.size() == 4);  // + the GTA IV shortcut
+    CHECK(LastSearchFolders() > 10 && LastSearchFolders() < 200);
+    // the covers in a game's folder: "cover.*" first, then the ones that contain it; not other files
+    auto local = FindLocalCovers("E:\\PC\\00 Demo\\VirtuaFighter3\\VF3.exe");
+    CHECK(local.size() == 2 && local[0] == pc + "/00 Demo/VirtuaFighter3/VF3GameCover.PNG" &&
+          local[1] == pc + "/00 Demo/VirtuaFighter3/data/cover.jpg");
+    Write(pc + "/00 Demo/VirtuaFighter3/Cover.jpeg", "jpeg");
+    local = FindLocalCovers("E:\\PC\\00 Demo\\VirtuaFighter3\\VF3.exe");
+    CHECK(local.size() == 3 && local[0] == pc + "/00 Demo/VirtuaFighter3/Cover.jpeg");
+    // from bin\Win64 the game's folder is above
+    Write(pc + "/Shooters/Unreal Thing/cover.png", "png");
+    local = FindLocalCovers("E:\\PC\\Shooters\\Unreal Thing\\Binaries\\Win64\\Thing-Win64-Shipping.exe");
+    CHECK(local.size() == 1 && local[0] == pc + "/Shooters/Unreal Thing/cover.png");
+    CHECK(FindLocalCovers("E:\\Nowhere\\x.exe").empty());
+  }
+  // Wikipedia: the terms, the title lookup with its redirects, a disambiguation page, the thumbnail
+  {
+    auto wiki = WikipediaTerms("VF3", "E:\\PC\\00 Demo\\VirtuaFighter3\\VF3.exe", false);
+    CHECK(!wiki.empty() && wiki[0] == "VirtuaFighter3" && std::find(wiki.begin(), wiki.end(), "Virtua Fighter 3") != wiki.end());
+    wiki = WikipediaTerms("GTAIV", "", true);
+    CHECK(wiki.size() == 2 && wiki[1] == "Grand Theft Auto IV");
+    wiki = WikipediaTerms("L4D2", "", true);
+    CHECK(wiki.size() == 2 && wiki[1] == "Left 4 Dead 2");
+    wiki = WikipediaTerms("Prince of Persia - The Sands of Time", "", true);
+    CHECK(wiki.size() >= 2 && wiki[1] == "Prince of Persia: The Sands of Time");
+    CHECK(WikipediaTitleUrl("Portal").find("titles=Portal%7CPortal%20%28video%20game%29") != std::string::npos);
+    CHECK(WikipediaTitleUrl("Portal").find("redirects=1") != std::string::npos);
+    const std::string titles =
+        "{\"query\":{\"redirects\":[{\"from\":\"GTA IV\",\"to\":\"Grand Theft Auto IV\"}],\"pages\":{"
+        "\"-1\":{\"title\":\"GTA IV (video game)\",\"missing\":\"\"},"
+        "\"5\":{\"title\":\"Grand Theft Auto IV\",\"description\":\"2008 video game\","
+        "\"thumbnail\":{\"source\":\"https://upload.wikimedia.org/wikipedia/en/b/b7/GTA4.jpg?utm_source=x\",\"width\":256,\"height\":320},"
+        "\"original\":{\"source\":\"https://upload.wikimedia.org/o.jpg\",\"width\":1,\"height\":1}}}}}";
+    auto covers = ParseWikipediaCovers(titles, "GTA IV", "", true, "GTA IV");
+    CHECK(covers.size() == 1 && covers[0].title == "Grand Theft Auto IV" &&
+          covers[0].image == "https://upload.wikimedia.org/wikipedia/en/b/b7/GTA4.jpg?utm_source=x" && covers[0].height == 320);
+    CHECK(ParseWikipediaCovers(titles, "GTA IV", "", true).empty());  // without the term, the name alone doesn't match
+    const std::string portal =
+        "{\"query\":{\"pages\":{"
+        "\"1\":{\"title\":\"Portal\",\"description\":\"Topics referred to by the same term\",\"pageprops\":{\"disambiguation\":\"\"}},"
+        "\"2\":{\"title\":\"Portal (video game)\",\"description\":\"2007 video game\","
+        "\"thumbnail\":{\"source\":\"https://upload.wikimedia.org/p.png\",\"width\":300,\"height\":300}}}}}";
+    covers = ParseWikipediaCovers(portal, "Portal", "", true, "Portal");
+    CHECK(covers.size() == 1 && covers[0].title == "Portal (video game)");
+    const std::string series =
+        "{\"query\":{\"pages\":{\"1\":{\"title\":\"Crysis\",\"description\":\"Video game series\","
+        "\"thumbnail\":{\"source\":\"https://upload.wikimedia.org/c.png\"}}}}}";
+    CHECK(ParseWikipediaCovers(series, "Crysis", "", true, "Crysis").empty());
+    // the live test's misses: "person" in "third-person", a description without "video game", 2003 for 2004
+    const std::string kinds =
+        "{\"query\":{\"pages\":{"
+        "\"1\":{\"title\":\"Max Payne (video game)\",\"description\":\"2001 third-person shooter video game\","
+        "\"thumbnail\":{\"source\":\"https://upload.wikimedia.org/m.jpg\"}},"
+        "\"2\":{\"title\":\"Crysis (video game)\",\"description\":\"2007 first-person shooter\","
+        "\"thumbnail\":{\"source\":\"https://upload.wikimedia.org/c.jpg\"}},"
+        "\"3\":{\"title\":\"Sam Lake\",\"description\":\"Finnish video game writer and director\","
+        "\"thumbnail\":{\"source\":\"https://upload.wikimedia.org/s.jpg\"}}}}}";
+    CHECK(ParseWikipediaCovers(kinds, "Max Payne", "", true, "Max Payne").size() == 1);
+    CHECK(ParseWikipediaCovers(kinds, "Crysis", "", true, "Crysis").size() == 1);
+    CHECK(ParseWikipediaCovers(kinds, "Sam Lake", "", true, "Sam Lake").empty());
+    const std::string years =
+        "{\"query\":{\"pages\":{\"1\":{\"title\":\"Unreal Tournament 2003\",\"index\":2,\"description\":\"2002 video game\","
+        "\"thumbnail\":{\"source\":\"https://upload.wikimedia.org/u3.png\"}},"
+        "\"2\":{\"title\":\"Unreal Tournament 2004\",\"index\":1,\"description\":\"2004 first-person shooter video game\","
+        "\"thumbnail\":{\"source\":\"https://upload.wikimedia.org/u4.png\"}}}}}";
+    covers = ParseWikipediaCovers(years, "Unreal Tournament 2004", "", true, "Unreal Tournament 2004");
+    CHECK(covers.size() == 1 && covers[0].title == "Unreal Tournament 2004");
+  }
 
   printf("non-steam games: %s\n", failures ? "FAILED" : "ok");
   return failures ? 1 : 0;

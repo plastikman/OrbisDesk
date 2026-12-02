@@ -10,6 +10,12 @@ El cliente de Steam de [S1–S5](STEAM_S5-es.md) era un título aparte (ORBS0000
 
 Las pantallas del cliente se están reemplazando por [Steam Big Picture](STEAM_BIG_PICTURE-es.md): pestañas, portadas y texto en Tahoma, Jugar a través de Explorer, descargas en segundo plano y un modo de arranque Big Picture. "Open Steam Client" abre la misma interfaz sobre el escritorio. Las secciones de abajo describen las páginas del cliente de texto; su texto sigue como diálogos con el aspecto nuevo.
 
+## Juegos compartidos por una familia de Steam (candidato)
+
+El cliente integrado ahora detecta los juegos prestados por familias de Steam. Combina la lista de licencias compartidas de CM con `IFamilyGroupsService/GetSharedLibraryApps` y conserva solo los juegos y demos que no estén excluidos; después consulta los detalles PICS para determinar si hay depots de Windows. Los títulos elegibles aparecen en la biblioteca con la marca **FAMILY**. El instalador sigue usando la licencia y los permisos de depots de Steam de la cuenta, igual que para los juegos propios; el endpoint familiar por sí solo no concede acceso para instalar.
+
+La caché de biblioteca por cuenta guarda por separado los identificadores de juegos propios y compartidos. Las cachés existentes de versión 1 siguen siendo legibles como datos de juegos propios y se actualizan con normalidad. Si la API familiar no está disponible, OrbisDesk mantiene utilizable la biblioteca propia y conserva la caché anterior para volver a intentarlo en el siguiente inicio. Las pruebas de host cubren el filtrado de licencias, tipo y exclusiones, y el recorrido de la caché, incluida la migración desde la versión 1. Aún se necesita compilar un paquete y probarlo en una consola con una cuenta familiar antes de aceptar este candidato.
+
 ## Unidad de instalación y traslado de juegos (candidata 04.63)
 
 Las instalaciones nuevas ofrecen **CHOOSE STORAGE**, con el almacenamiento interno y las unidades USB montadas, mostrando espacio libre y total cuando la consola permite medirlo. Los juegos externos usan `Steam Games/<app>` en la raíz del USB, por ejemplo `E:\Steam Games\70`; el interno conserva `/data/orbisdesk/steam-games/<app>`. Verificar o cambiar el idioma conserva la ubicación instalada. Una unidad desconectada sigue figurando como instalación sin conexión, en lugar de pasar a una instalación interna nueva.

@@ -72,8 +72,17 @@ if [ "${VARIANT:-}" = wine ]; then
   # 04.35: an empty submission (no command buffers) that waits on semaphores waits on the CPU (Crema has no sync files)
   python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-mesa-empty-submit.py "$MESA"
   python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-mesa-async-empty-submit.py "$MESA"
+  # alpha-4: ACO skips the break/continue merge when a predecessor block is empty (vkd3d-proton crash in lower_branches)
+  python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-mesa-aco-empty-pred.py "$MESA"
+  # alpha-4: ACO removes each successor of an unreachable block once (GTA IV crash in remove_linear_successor)
+  python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-mesa-aco-remove-succ.py "$MESA"
+  # alpha-4 (05.08): ACO removes exactly one copy of an edge, never pops an unrelated one (GTA IV, 05.07 run-0086)
+  python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-mesa-aco-remove-one-edge.py "$MESA"
   shader_cache="-Dshader-cache=enabled -Dshader-cache-max-size=256M"
 fi
+# alpha-4 (VF3 GFX7 textures): libc++ must not reach the SDK libc's 16-bit wmemchr/wmemcmp/wcslen behind std::find,
+# which ACO uses on its 32-bit block edges (setup-libcxx.sh does it too; here for an existing sysroot)
+python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-libcxx-wchar32.py $SYSROOT/include/c++/v1
 pc=$H/mesa-pkgconfig; mkdir -p $pc
 cat > $pc/libdrm_amdgpu.pc <<PC
 Name: libdrm_amdgpu
@@ -118,10 +127,12 @@ endian = 'little'
 INI
 # 04.27 (docs/SHADER_CACHE.md): with a disk cache, RADV's cache key must change whenever its code does, or a newer
 # build would load shaders an older Mesa or port compiled. The build id is a hash of the patched sources RADV is
-# built from and of the cross file (compiler and flags), set again whenever it changes.
+# built from and of the cross file (compiler and flags), set again whenever it changes. The libc++ wide-character
+# helpers are part of it: shaders compiled by an ACO that used the 16-bit wmemchr must not be loaded again.
 if [ -n "${shader_cache:-}" ]; then
   build_id=$( (cd $MESA && find meson.build meson.options include src/amd src/compiler src/vulkan src/util src/c11 \
-      -type f ! -name '*.orig' ! -name '*.rej' -print0 | LC_ALL=C sort -z | xargs -0 sha1sum; cat $cross) | sha1sum | cut -c1-40)
+      -type f ! -name '*.orig' ! -name '*.rej' -print0 | LC_ALL=C sort -z | xargs -0 sha1sum; cat $cross;
+      cd $SYSROOT/include/c++/v1 && sha1sum cwchar __cxx03/cwchar) | sha1sum | cut -c1-40)
 else
   build_id=mesa-26.0.8-ps4-h0  # no disk cache: the id as before
 fi
@@ -153,4 +164,9 @@ libs=(src/amd/vulkan/libvulkan_radeon.a src/amd/addrlib/libaddrlib.a
     src/vulkan/runtime/libvulkan_runtime.a src/vulkan/util/libvulkan_util.a
     src/vulkan/wsi/libvulkan_wsi.a)
 ninja -C $build -k 0 "${libs[@]}" > $build.log 2>&1
+# the SDK libc's wide-character functions use 16-bit units, libc++'s wchar_t has 32 (patch-libcxx-wchar32.py)
+if (cd $build && llvm-nm-19 -A "${libs[@]}" 2>/dev/null) | grep -E ' U (wmem|wcs)[a-z]*$'; then
+  echo "Mesa calls the SDK libc's 16-bit wide-character functions (see patch-libcxx-wchar32.py)" >&2
+  exit 1
+fi
 ls -la $build/src/amd/vulkan/libvulkan_radeon.a

@@ -576,21 +576,26 @@ static void pw_commit_backing( void *base, size_t size, int unix_prot )
  * memory, and reserved again through pw_wine_anon_tryfixed (sceKernelReserveVirtualRange), the
  * reservation pw_wine_memory_protect knows how to commit. If either fails, Wine's own PROT_NONE
  * map runs as before and the failure is logged. virtual_mutex is held by the caller. */
+/* alpha-4 (05.15 run-0144): munmap and then the fixed reservation left the range free for a moment,
+ * and virtual_mutex only holds Wine's threads. A native thread (RADV compiling a pipeline) put its
+ * malloc heap in the hole, the reservation failed with EEXIST and the PROT_NONE fallback was mapped
+ * over RADV's memory: spirv_to_nir faulted reading b->values inside the range. The range is now
+ * replaced without being unmapped first: one fixed reservation without MAP_NO_OVERWRITE, which the
+ * kernel swaps in under its own map lock and which gives the replaced pages back as the munmap did;
+ * if the kernel refuses, Wine's PROT_NONE map, also in place. Nothing can map there in between. */
 static void pw_rereserve( void *addr, size_t size )
 {
+    extern int pw_ps4_kernel_reserve( void **address, size_t bytes, int flags, size_t alignment );
     static unsigned int logged;
-    int unmapped, unmap_error;
-    void *ptr;
+    void *ptr = addr;
+    int rc;
 
     pw_direct_release( addr, size );  /* W175 */
-    unmapped = munmap( addr, size );
-    unmap_error = unmapped ? errno : 0;
-    ptr = unmapped ? MAP_FAILED : pw_wine_anon_tryfixed( addr, size, PROT_NONE, 0 );
-
-    if (ptr == addr) return;
+    rc = pw_ps4_kernel_reserve( &ptr, size, 0x10 /* fixed, overwriting */, 0x4000 );
+    if (!rc && ptr == addr) return;
     if (logged++ < 32)
-        ERR( "PWVM rereserve %p-%p unmap=%d errno=%d reserve=%p errno=%d; falling back to a PROT_NONE map\\n",
-             addr, (char *)addr + size, unmapped, unmap_error, ptr, ptr == addr ? 0 : errno );
+        ERR( "PWVM rereserve %p-%p rc=%#x reserve=%p; falling back to a PROT_NONE map in place\\n",
+             addr, (char *)addr + size, rc, ptr );
     anon_mmap_fixed( addr, size, PROT_NONE, MAP_NORESERVE );
 }
 

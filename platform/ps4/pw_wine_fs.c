@@ -290,6 +290,15 @@ static void descriptor_report(void)
     char counters[512];kernel_counters(counters,sizeof(counters));
     fprintf(stderr,"PWFS kernel_files%s\n",counters);  /* 04.24 */
 }
+/* Bounded lifecycle census, independent of the verbose trace setting. Do not inspect
+ * adapter records here: another thread may be mutating them. */
+void pw_wine_resource_snapshot(const char *phase)
+{
+    int saved=errno;
+    fprintf(stderr,"PWRESOURCE pid=%d phase=%s\n",(int)getpid(),phase);
+    descriptor_report();
+    errno=saved;
+}
 /* 04.90: a weak default, not a weak undefined reference: the bootstrap link has no Wine client and
  * create-fself rejects an unresolved symbol. The client's strong definition replaces it in the title. */
 __attribute__((weak)) void pw_wine_fd_cache_snapshot(unsigned *retained,unsigned *peak,unsigned *bypasses,unsigned *limit)
@@ -309,7 +318,8 @@ static void descriptor_pressure(const char *path,int side,int flags)
         ++live;
         if(records[i].side==1) ++server; else ++client;
         if(records[i].duplicated) ++dups;
-        if(strstr(records[i].path,"/orbisdesk/steam-games/")) ++game;
+        if(strstr(records[i].path,"/orbisdesk/steam-games/") ||
+           strstr(records[i].path,"/Steam Games/")) ++game;
         if(strstr(records[i].path,"/.wineserver/") || strstr(records[i].path,"/orbisdesk/process-")) ++ipc;
     }
     fprintf(stderr,"PWFS pressure side=%d flags=%#x tracked=%u/%u live=%u unqueryable=%u origin_client=%u origin_server=%u dup_records=%u game=%u ipc_files=%u\n",

@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <cstdint>
 #include <string>
 
@@ -235,9 +236,111 @@ ShortcutResult WriteGameShortcuts(std::uint32_t app, const std::string& name, co
   return shortcut;
 }
 
+namespace {
+// a value the override file keeps on one line
+std::string OneLine(const std::string& text) {
+  std::string out;
+  for (const char c : text) out += (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) ? ' ' : c;
+  return out;
+}
+std::string GameRelative(std::string path) {
+  for (auto& c : path)
+    if (c == '\\') c = '/';
+  while (!path.empty() && path.front() == '/') path.erase(path.begin());
+  while (!path.empty() && path.back() == '/') path.pop_back();
+  return path;
+}
+bool Escapes(const std::string& relative) {  // ".." anywhere: never outside the game's folder
+  return relative == ".." || relative.rfind("../", 0) == 0 || relative.find("/../") != std::string::npos ||
+         (relative.size() >= 3 && relative.compare(relative.size() - 3, 3, "/..") == 0);
+}
+}  // namespace
+
+LaunchOverride ReadLaunchOverride(const std::string& root) {
+  LaunchOverride override;
+  const int fd = open((root + "/" + kLaunchOverrideFile).c_str(), O_RDONLY);
+  if (fd < 0) return override;
+  std::string text;
+  char buffer[4096];
+  ssize_t got;
+  while (text.size() < 65536 && (got = read(fd, buffer, sizeof(buffer))) > 0) text.append(buffer, static_cast<std::size_t>(got));
+  close(fd);
+  std::size_t start = 0;
+  while (start < text.size()) {
+    auto end = text.find('\n', start);
+    if (end == std::string::npos) end = text.size();
+    std::string line = text.substr(start, end - start);
+    start = end + 1;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const auto eq = line.find('=');
+    if (eq == std::string::npos) continue;
+    const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
+    if (key == "program") override.program = GameRelative(value);
+    else if (key == "folder") override.folder = GameRelative(value);
+    else if (key == "arguments") override.arguments = value;
+  }
+  override.set = !override.program.empty() && !Escapes(override.program) && !Escapes(override.folder);
+  if (!override.set) override = LaunchOverride{};
+  return override;
+}
+
+bool WriteLaunchOverride(const std::string& root, const LaunchOverride& override) {
+  const std::string path = root + "/" + kLaunchOverrideFile;
+  if (!override.set) return unlink(path.c_str()) == 0 || errno == ENOENT;
+  const std::string program = GameRelative(override.program), folder = GameRelative(override.folder);
+  if (program.empty() || Escapes(program) || Escapes(folder)) return false;
+  return Write(path, "# OrbisDesk: the executable Big Picture starts for this game, game-relative\nprogram=" + OneLine(program) +
+                         "\nfolder=" + OneLine(folder) + "\narguments=" + OneLine(override.arguments) + "\n");
+}
+
 LaunchEntry ChooseLaunchEntry(const std::vector<Launch>& launches, const std::vector<LaunchCheck>& checks,
                               const std::string& root, const std::string& language, bool allow_steamstub) {
   LaunchEntry entry;
+  // the user's executable first (LaunchOverride); when it is gone, Steam's entry, and the page says so
+  const auto chosen = ReadLaunchOverride(root);
+  if (chosen.set) {
+    if (PathExists(root + "/" + chosen.program)) {
+      std::size_t index = checks.size();  // the arch and SteamStub of Steam's entry when it is the same exe
+      for (std::size_t i = 0; i < launches.size() && i < checks.size(); ++i) {
+        std::string a = launches[i].executable, b = chosen.program;
+        for (auto* s : {&a, &b})
+          for (auto& c : *s) c = static_cast<char>(c == '\\' ? '/' : std::tolower(static_cast<unsigned char>(c)));
+        if (a == b) index = i;
+      }
+      const bool stub = index < checks.size() && checks[index].steamstub;
+      // the folder: the one chosen ("." is the game's own), else the program's
+      const std::string folder = chosen.folder == "."   ? std::string()
+                                 : !chosen.folder.empty() ? chosen.folder
+                                 : chosen.program.rfind('/') == std::string::npos
+                                     ? std::string()
+                                     : chosen.program.substr(0, chosen.program.rfind('/'));
+      const std::string target = StorageWindowsPath(root, chosen.program), directory = StorageWindowsPath(root, folder);
+      if (stub && !allow_steamstub) {
+        entry.skipped = "steamstub";
+        entry.chosen = true;
+        return entry;
+      }
+      if (!Ascii(target) || !Ascii(directory)) {
+        entry.skipped = "non-ASCII path";
+        entry.chosen = true;
+        return entry;
+      }
+      entry.ok = true;
+      entry.chosen = true;
+      entry.index = index;
+      entry.image = target;
+      entry.directory = directory;
+      Launch launch;
+      launch.executable = chosen.program;
+      launch.arguments = chosen.arguments;
+      entry.arguments = chosen.arguments;
+      entry.language_arguments = SourceLanguageArguments(root, launch, language);
+      if (!entry.language_arguments.empty())
+        entry.arguments += (entry.arguments.empty() ? "" : " ") + entry.language_arguments;
+      return entry;
+    }
+    entry.chosen_missing = true;
+  }
   bool steamstub = false;  // an entry was skipped for SteamStub alone
   for (std::size_t i = 0; i < launches.size() && i < checks.size(); ++i) {
     const auto& launch = launches[i];

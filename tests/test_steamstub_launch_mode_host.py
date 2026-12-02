@@ -47,13 +47,15 @@ namespace orbisdesk {
 struct Check {bool present=true,pe=true,steamstub=true;std::string arch="x86";};
 struct InstalledRecord {bool steamstub=true,steam_api=true;int format=2;std::vector<std::string> steam_api_paths={"steam_api.dll"};
  std::vector<Check> checks={{}};std::vector<int> launches;std::string language="english",arch="x86";};
-struct LaunchEntry {bool ok=true;size_t index=0;std::string image,directory,arguments,skipped;};
+struct LaunchEntry {bool ok=true;size_t index=0;std::string image,directory,arguments,skipped;bool chosen=false,chosen_missing=false;};
 struct InstallResult {bool ok;std::vector<int> launches;std::vector<Check> checks;};
 struct Shortcuts {bool launcher;};
 static bool emulated;
 static bool PathExists(const std::string& p){return fs::exists(p);}
 static std::string WindowsToUnix(const std::string& p){return p;}
 static bool EmulatorEnabled(const std::string&){return emulated;}
+struct LaunchOverride {bool set=false;};  // no executable chosen on the game's page (steam_shortcut.h)
+static LaunchOverride ReadLaunchOverride(const std::string&){return {};}
 static bool RestoreEmulator(const std::string&,void(*)(const char*,...),std::string*){emulated=false;return true;}
 static bool ForgetEmulator(const std::string&){emulated=false;return true;}
 static bool EnableEmulator(const std::string&,uint32_t,const std::vector<std::string>&,const std::string&,

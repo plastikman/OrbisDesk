@@ -57,7 +57,19 @@ def chmod(path,mode):
     except ftplib.all_errors:return False
 def put(local,remote,expected):
     if remote_hash(remote)==expected:return 'present'
-    with local.open('rb') as stream:ftp.storbinary('STOR '+remote,stream,blocksize=1<<20)
+    try:
+        with local.open('rb') as stream:ftp.storbinary('STOR '+remote,stream,blocksize=1<<20)
+    except ftplib.error_perm:
+        # alpha-4 (after a clean install from CI: 550 on wine/lib/wine/i386-guest/kernel32.dll): the title made the
+        # folder read-only for FTP. Open the folder, replace the file, then give the folder its mode back.
+        folder=remote.rsplit('/',1)[0];parent,leaf=folder.rsplit('/',1)
+        mode={n:f.get('unix.mode') for n,f in ftp.mlsd(parent or '/')}.get(leaf) or '755'
+        ftp.sendcmd('SITE CHMOD 777 '+folder)
+        try:
+            try:ftp.delete(remote)
+            except ftplib.error_perm:pass
+            with local.open('rb') as stream:ftp.storbinary('STOR '+remote,stream,blocksize=1<<20)
+        finally:ftp.sendcmd('SITE CHMOD %s %s'%(mode,folder))
     if remote_hash(remote)!=expected:raise SystemExit('read-back mismatch: '+remote)
     return 'uploaded'
 # W172/W175/W292: the user.reg keys the console keeps (tools/console_state.py, shared with the
@@ -114,7 +126,17 @@ def fetch(path):
 def put_bytes(data,remote):
     expected=sha(data)
     if remote_hash(remote)==expected:return 'present'
-    ftp.storbinary('STOR '+remote,io.BytesIO(data),blocksize=1<<20)
+    try:ftp.storbinary('STOR '+remote,io.BytesIO(data),blocksize=1<<20)
+    except ftplib.error_perm:
+        # alpha-4: a folder the title made read-only for FTP (/data/orbisdesk after a clean install from CI)
+        folder=remote.rsplit('/',1)[0];parent,leaf=folder.rsplit('/',1)
+        mode={n:f.get('unix.mode') for n,f in ftp.mlsd(parent or '/')}.get(leaf) or '755'
+        ftp.sendcmd('SITE CHMOD 777 '+folder)
+        try:
+            try:ftp.delete(remote)
+            except ftplib.error_perm:pass
+            ftp.storbinary('STOR '+remote,io.BytesIO(data),blocksize=1<<20)
+        finally:ftp.sendcmd('SITE CHMOD %s %s'%(mode,folder))
     if remote_hash(remote)!=expected:raise SystemExit('read-back mismatch: '+remote)
     return 'uploaded'
 # W207: the build's user.reg blocks under CONSOLE_OWNED that uploads delivered, on the console

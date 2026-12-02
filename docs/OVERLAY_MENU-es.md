@@ -12,7 +12,7 @@ Todas las secciones tienen un encabezado seleccionable del EXE. Subí desde el p
 
 **Agregar EXE** abre un campo local con teclado en pantalla: ingresá un nombre como `hl2.exe`, no una ruta, y apretá OPTIONS o Enter. Este teclado no envía teclas a la aplicación en ejecución. Círculo vuelve a la lista; L1/R1 mueven el cursor, Cuadrado borra, L2 cambia Shift y R2 cambia los símbolos.
 
-Al abrirse, el editor elige el programa actual del runtime, o el último nombre elegible si está al frente el escritorio. El perfil permanece fijo hasta elegir otro o reabrir el menú, aunque arranque o cierre un programa. EN EJECUCIÓN refleja el seguimiento de inicios/cierres, no una detección independiente de la ventana al frente. El historial conserva 128 nombres y su arquitectura conocida como `profile.<exe>=0|32|64` en `overlay.ini`, separados de los 64 lugares de preferencias; las preferencias guardadas también aparecen si salen del historial. Los inicios anteriores a esta función necesitan una preferencia del overlay ya guardada o agregar el nombre manualmente. No se enumeran AppDefaults que sólo existan en el registro.
+Al abrirse, el editor elige el programa actual del runtime, o el último nombre elegible si está al frente el escritorio. El perfil permanece fijo hasta elegir otro o reabrir el menú, aunque arranque o cierre un programa. EN EJECUCIÓN refleja el seguimiento de inicios/cierres, no una detección independiente de la ventana al frente. Los hosts de servicios y dispositivos de Wine en segundo plano (`services.exe`, `winedevice.exe`, `plugplay.exe`, `rpcss.exe`, `svchost.exe`, `wineboot.exe`, `winemenubuilder.exe`, `conhost.exe`) no se siguen: cambiar el CONTROL reinicia el dispositivo del mando y arranca `services.exe`, que no debe quedarse con los ajustes en curso del juego (ALPHA-4 04.44, GTA III). El historial conserva 128 nombres y su arquitectura conocida como `profile.<exe>=0|32|64` en `overlay.ini`, separados de los 64 lugares de preferencias; las preferencias guardadas también aparecen si salen del historial. Los inicios anteriores a esta función necesitan una preferencia del overlay ya guardada o agregar el nombre manualmente. No se enumeran AppDefaults que sólo existan en el registro.
 
 FPS, generación de cuadros, estirar, cursor, tipo de control y mapeo de teclas editan el EXE elegido. Los cambios se aplican de inmediato sólo si es dueño de los ajustes actuales del runtime; otro perfil aplica en su próximo inicio sin alterar los ajustes ni la entrada en curso. El pie indica este alcance. Renderer siempre aplica al próximo inicio, mediante el puente existente de Wine AppDefaults del escritorio; un EXE conocido como de 64 bits conserva la restricción de sólo 32 bits después de reiniciar. Un pedido de renderer en curso impide cambiar de perfil hasta completarse/vencer y sobrevive al cierre del programa. Si falla el guardado de preferencias, conserva los valores anteriores en memoria y en disco. Los mapeos se guardan de forma atómica.
 
@@ -29,6 +29,8 @@ Todos los pedidos GET y SET tienen ahora un límite de tres segundos, incluso un
 ### Intercambios del control
 
 CONTROLES suma dos interruptores independientes, apagados por defecto y guardados para el EXE elegido: **INTERCAMBIAR STICKS** (`swapsticks.<exe>=on`) intercambia los dos ejes de los sticks izquierdo/derecho y L3/R3; **INVERTIR A/B Y X/Y** (`swapbuttons.<exe>=on`) intercambia Cruz/Círculo y Cuadrado/Triángulo. Intercambiar sticks pasa una función de mouse del stick izquierdo al stick físico derecho y viceversa, sin reescribir el perfil de teclas.
+
+**MOUSE STICK DERECHO** (05.22) reemplaza el interruptor MOUSE de toda la sesión. Viene apagado y se guarda por EXE como `rstickmouse.<exe>=on`. Encendido, el stick derecho mueve el mouse con movimiento relativo, también en modo juego, y eso pisa el uso que el juego hace de ese stick: XInput, DirectInput y el reporte DualSense lo ven centrado, y R3 sigue siendo un botón. Sin él, un juego que lee XInput (modo juego, por ejemplo GTA III) no tiene puntero por stick y sólo el touchpad mueve el mouse. El touchpad sigue siendo mouse en ambos casos. Con INTERCAMBIAR STICKS también encendido, primero se aplica el intercambio, así que cada stick conserva el rol que se le dio: el stick físico izquierdo es el mouse y el físico derecho es el stick izquierdo del juego.
 
 Ambos usan el mismo alcance inmediato/al próximo inicio que los demás ajustes del perfil. La entrada se transforma una sola vez, después de que el overlay y los menús nativos de Steam lean el mando físico y antes de publicar el estado del control o generar eventos de mouse/teclas. Así XInput, las rutas HID/DualSense y los perfiles de teclas/mouse comparten la misma disposición lógica. Los botones de confirmar/volver y la navegación del overlay no cambian; el teclado/mouse USB tampoco. No se agregan lecturas de configuración durante el sondeo de entrada. Las pruebas de host cubren todas las combinaciones de botones frontales/clics, direcciones de ejes, ambos interruptores juntos, persistencia, reversión ante fallos y aislamiento de perfiles inactivos; falta probar el comportamiento en consola.
 
@@ -61,7 +63,7 @@ Los colores son los del cliente de Steam: página `#1b2838`, franja `#171a21`, r
 | CONTROLES | CONTROL: genérico, Xbox 360, Xbox One, DualSense | deslizador | por programa, `pad.<exe>=` |
 | | INTERCAMBIAR STICKS | interruptor | por programa, `swapsticks.<exe>=on` |
 | | INVERTIR A/B Y X/Y | interruptor | por programa, `swapbuttons.<exe>=on` |
-| | MOUSE | interruptor | sólo esta sesión |
+| | MOUSE STICK DERECHO (05.22) | interruptor, apagado por defecto | por programa, `rstickmouse.<exe>=on` |
 | | CURSOR: juego, siempre, oculto | deslizador | por programa, `cursor.<exe>=` |
 | | MAPEO DE TECLAS (04.36) | acción: una pantalla con los botones del mando y sus teclas | por programa, `C:\orbis\padmaps\<exe>.ini` |
 | | TECLADO | acción: el teclado en pantalla | no |
@@ -120,7 +122,7 @@ CONTROLES → MAPEO DE TECLAS le da a cada botón y dirección de stick una tecl
 - **El valor a la derecha de una fila** es uno de estos:
   - su tecla, en color de acento mientras difiere del archivo guardado;
   - `--`, si no tiene tecla. Va en color de acento cuando se está quitando una tecla guardada;
-  - `AUTO: <flecha>`, apagado, en una dirección del stick izquierdo sin tecla. Cuando un perfil tiene teclas, `hw_pad.c` le da al stick izquierdo las flechas;
+  - `AUTO: W`, `AUTO: S`, `AUTO: A` o `AUTO: D`, apagado, en una dirección del stick izquierdo sin asignación. Cuando un perfil tiene teclas, `hw_pad.c` asigna WASD al stick izquierdo; las líneas explícitas `stick_up/down/left/right` reemplazan esos valores predeterminados;
   - `PUNTERO`, apagado, en un stick que `stick = mouse` o `rstick = mouse` deja como puntero o como vista con el mouse;
   - `SISTEMA`, en SHARE. El sistema se queda con ese botón: el estado del mando del SDK no tiene un bit para él, así que no se puede mapear. X sobre él sólo muestra un aviso.
 - **La franja de abajo, como en el menú.** Lleva la ayuda y la línea de botones:
@@ -163,8 +165,9 @@ L3+R3 cierra todo desde cualquiera de los dos lugares, y se descartan los cambio
 - Las direcciones del stick derecho no valen con `rstick = mouse`. La pantalla quita esa línea, y lo mismo `stick = mouse`, cuando una dirección de ese stick recibe una tecla.
 - Las reglas de W181 no cambian:
   - cuando un perfil tiene una tecla, los botones sin tecla no mandan nada;
-  - el stick izquierdo manda las flechas salvo que se lo nombre o haya `stick = mouse`;
-  - las teclas no van mientras un programa lee el mando por XInput (modo juego).
+  - el stick izquierdo manda W/S/A/D salvo que se lo nombre o haya `stick = mouse`;
+  - mientras un programa lee el mando por XInput (modo juego), las direcciones de los sticks no mandan teclas y el juego lee los sticks.
+- 05.23: un botón con tecla manda su tecla también en modo juego (en GTA III, OPTIONS = escape antes no hacía nada). XInput, DirectInput y el reporte DualSense ven ese botón suelto, y L2/R2 también como gatillos, así el juego no recibe dos veces la misma pulsación; los botones sin tecla y los sticks llegan al juego como antes.
 - La ayuda de la pantalla lo dice.
 
 Límites:

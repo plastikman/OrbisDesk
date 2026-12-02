@@ -13,12 +13,14 @@ interface Wine's factory creates swap chains with (IWineDXGISwapChainFactory): W
 d3d11test64 failed with "This is not the device we're looking for". For a device that is neither
 wined3d's nor a D3D12 queue, the factory now creates the swap chain through DXVK's own dxgi,
 staged as system32\\dxvk_dxgi.dll so it can sit beside Wine's (tools/build-wine-hardware.py).
+Alpha-4: CheckInterfaceSupport for the Direct3D 10 interfaces is answered by DXVK's adapter when
+wined3d (no3d in the 64-bit world) is below feature level 10; SDL3's D3D12 GPU device needs it.
 """
 import hashlib,json,pathlib,shutil,subprocess
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 SOURCE=ROOT/'.deps/wine/source';BUILD=ROOT/'.deps/wine/runtime/build'
 overlay=ROOT/'.deps/wine/dxgi-hw-overlay';work=ROOT/'build/dxgi-hw';out=ROOT/'out/dxgi-hw'
-UNITS=('factory',)
+UNITS=('factory','adapter')
 ARCH='x86_64-windows'
 def sha(path):return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
 commit=subprocess.check_output(['git','-C',str(SOURCE),'rev-parse','HEAD'],text=True).strip()
@@ -84,6 +86,92 @@ revise('factory.c','''        ID3D12CommandQueue_Release(command_queue);
     /* OrbisDesk W192: a DXVK Direct3D 10/11 device */
     return dxgi_dxvk_swapchain(device, window, desc, fullscreen_desc, swapchain);
 }''','Devices that are not wined3d or D3D12 go to DXVK dxgi.')
+revise('factory.c','''    if (SUCCEEDED(IUnknown_QueryInterface(device, &IID_ID3D12CommandQueue, (void **)&command_queue)))
+    {
+        hr = d3d12_swapchain_create(iface, command_queue, window, desc, fullscreen_desc, swapchain);''','''    /* OrbisDesk alpha-4: a vkd3d-proton queue (a game's own d3d12.dll/d3d12core.dll, VF3 recomp)
+     * offers DXVK's IDXGIVkSwapChainFactory, not Wine vkd3d's internals: d3d12_swapchain_create()
+     * would read it through wined3d's vkd3d and fault (W303 05.00 run-0060, wined3d.dll+15fc60
+     * under DXGI.DLL+7190). DXVK's dxgi is the factory that queue is made for. Wine's own
+     * d3d12.dll does not offer the interface and keeps the path below. */
+    {
+        static const GUID iid_dxgi_vk_swapchain_factory =
+                {0xe7d6c3ca, 0x23a0, 0x4e08, {0x9f, 0x2f, 0xea, 0x52, 0x31, 0xdf, 0x66, 0x33}};
+        IUnknown *vk_factory;
+
+        if (SUCCEEDED(IUnknown_QueryInterface(device, &iid_dxgi_vk_swapchain_factory, (void **)&vk_factory)))
+        {
+            IUnknown_Release(vk_factory);
+            return dxgi_dxvk_swapchain(device, window, desc, fullscreen_desc, swapchain);
+        }
+    }
+
+    if (SUCCEEDED(IUnknown_QueryInterface(device, &IID_ID3D12CommandQueue, (void **)&command_queue)))
+    {
+        hr = d3d12_swapchain_create(iface, command_queue, window, desc, fullscreen_desc, swapchain);''','vkd3d-proton D3D12 queues go to DXVK dxgi.')
+
+# Alpha-4 (Virtua Fighter 3 Recomp, SDL3 GPU on D3D12): SDL reads the driver version with
+# IDXGIAdapter::CheckInterfaceSupport(IDXGIDevice), as Windows answers it for any Direct3D 10 adapter. Wine's
+# adapter answers from wined3d, which in the 64-bit world is no3d (native/wine_hardware.c, WINE_D3D_CONFIG
+# renderer=no3d), feature level below 10, so it said DXGI_ERROR_UNSUPPORTED (0x887A0004) and SDL gave up on
+# D3D12. Direct3D 10/11 here are DXVK's (native d3d10core/d3d11), so DXVK's adapter of the same ordinal answers
+# (S_OK, and the UMD version DXVK gives: it has none of the Windows driver's).
+revise('adapter.c','''static HRESULT STDMETHODCALLTYPE dxgi_adapter_CheckInterfaceSupport(IWineDXGIAdapter *iface,
+        REFGUID guid, LARGE_INTEGER *umd_version)
+{''','''/* OrbisDesk alpha-4: Direct3D 10/11 are DXVK's (tools/build-dxgi-hw.py); its adapter answers */
+static HRESULT dxgi_dxvk_check_interface_support(UINT ordinal, REFGUID guid, LARGE_INTEGER *umd_version)
+{
+    static HRESULT (WINAPI *create_factory)(UINT flags, REFIID iid, void **factory);
+    IDXGIFactory1 *factory;
+    IDXGIAdapter1 *adapter;
+    HMODULE module;
+    HRESULT hr;
+
+    if (!create_factory)
+    {
+        if (!(module = LoadLibraryW(L"dxvk_dxgi.dll")))
+        {
+            ERR("PWDXGI dxvk_dxgi.dll did not load, error %lu.\\n", GetLastError());
+            return DXGI_ERROR_UNSUPPORTED;
+        }
+        if (!(create_factory = (void *)GetProcAddress(module, "CreateDXGIFactory2")))
+        {
+            ERR("PWDXGI dxvk_dxgi.dll has no CreateDXGIFactory2.\\n");
+            return DXGI_ERROR_UNSUPPORTED;
+        }
+    }
+    if (FAILED(hr = create_factory(0, &IID_IDXGIFactory1, (void **)&factory)))
+    {
+        ERR("PWDXGI DXVK factory failed, hr %#lx.\\n", hr);
+        return DXGI_ERROR_UNSUPPORTED;
+    }
+    if (SUCCEEDED(hr = IDXGIFactory1_EnumAdapters1(factory, ordinal, &adapter)))
+    {
+        hr = IDXGIAdapter1_CheckInterfaceSupport(adapter, guid, umd_version);
+        IDXGIAdapter1_Release(adapter);
+    }
+    else hr = DXGI_ERROR_UNSUPPORTED;
+    IDXGIFactory1_Release(factory);
+    ERR("PWDXGI CheckInterfaceSupport %s of adapter %u through DXVK's dxgi: hr %#lx, UMD version %s.\\n",
+            debugstr_guid(guid), ordinal, hr,
+            wine_dbgstr_longlong(SUCCEEDED(hr) && umd_version ? umd_version->QuadPart : 0));
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE dxgi_adapter_CheckInterfaceSupport(IWineDXGIAdapter *iface,
+        REFGUID guid, LARGE_INTEGER *umd_version)
+{''','DXVK helper for CheckInterfaceSupport.')
+revise('adapter.c','''    if (FAILED(hr))
+        return hr;
+    if (caps.max_feature_level < WINED3D_FEATURE_LEVEL_10)
+        return DXGI_ERROR_UNSUPPORTED;
+
+    if (umd_version)
+        *umd_version = adapter_id.driver_version;''','''    /* OrbisDesk alpha-4: a no3d wined3d (64-bit world) is not what implements Direct3D 10 here */
+    if (FAILED(hr) || caps.max_feature_level < WINED3D_FEATURE_LEVEL_10)
+        return dxgi_dxvk_check_interface_support(adapter->ordinal, guid, umd_version);
+
+    if (umd_version)
+        *umd_version = adapter_id.driver_version;''','A wined3d below feature level 10 asks DXVK dxgi for D3D10 interfaces.')
 
 dry=subprocess.run(['make','-n']+[f'-W../../source/dlls/dxgi/{u}.c' for u in UNITS]+
                    [f'dlls/dxgi/{ARCH}/dxgi.dll'],cwd=BUILD,capture_output=True,text=True,check=True).stdout

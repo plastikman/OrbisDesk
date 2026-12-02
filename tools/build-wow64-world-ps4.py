@@ -34,7 +34,10 @@ UNIX=ROOT/'.deps/wine/ps4-unix';SOURCE=ROOT/'.deps/wine/source'
 work=ROOT/'build/wow64-world-ps4';include=work/'include'
 include.mkdir(parents=True,exist_ok=True)
 def sha(path):return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
-def rel(path):return str(pathlib.Path(path).resolve().relative_to(ROOT))
+def rel(path):
+    # Retain the declared read-only source alias in an isolated worktree.
+    # Resolving it would record the producer checkout as if it were our output.
+    return str(pathlib.Path(path).absolute().relative_to(ROOT))
 base=json.loads((ROOT/'build/wine-boot/report.json').read_text())
 entries={e['unit']:e for e in base['results']}
 

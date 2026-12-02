@@ -29,7 +29,7 @@ static int sceKernelClose(int fd){assert(fd==77);closes++;return 0;}
 void pw_wine_fd_cache_snapshot(unsigned *retained,unsigned *peak,unsigned *bypasses,unsigned *limit){*retained=41;*peak=57;*bypasses=0;*limit=64;}
 ''' + functions + r'''
 int main(void){
- records[0].used=1;records[0].fd=3;records[0].side=1;strcpy(records[0].path,"/data/orbisdesk/steam-games/12210/GTAIV/map.img");
+ records[0].used=1;records[0].fd=3;records[0].side=1;strcpy(records[0].path,"/mnt/usb1/Steam Games/12210/GTAIV/map.img");
  records[1].used=1;records[1].fd=4;records[1].duplicated=1;strcpy(records[1].path,"/data/wine-prefix/.wineserver/ipc");
  records[2].used=1;records[2].fd=99;
  errno=EMFILE;open_trace(1,"/data/game/map.img",O_RDONLY|O_DIRECTORY,-1);

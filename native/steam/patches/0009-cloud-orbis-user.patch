@@ -1,0 +1,6 @@
+diff -ru a/src/steam/backend/cloud_mapping.h b/src/steam/backend/cloud_mapping.h
+--- a/src/steam/backend/cloud_mapping.h
++++ b/src/steam/backend/cloud_mapping.h
+@@ -17 +17 @@
+-inline constexpr const char* kPrefixUserFolder = "drive_c/users/prospero";
++inline constexpr const char* kPrefixUserFolder = "drive_c/users/orbis";

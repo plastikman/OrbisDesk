@@ -35,6 +35,7 @@
 
 #include "shaders/triangle_frag.h"
 #include "shaders/triangle_vert.h"
+#include "readback.h"
 
 void ac_ps4_trace(const char* fmt, ...);  // Mesa PS4 layer (port/mesa/ac_ps4_drm.c)
 int sceSystemServiceLoadExec(const char* path, char* const argv[]);
@@ -620,6 +621,18 @@ int main(void) {
     CHECK(vkQueueSubmit(queue, 1, &submit, fence));
     CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 5000000000ull));
     Log("step 2: first %#x, last %#x (expect 0x12345678)\n", data[0], data[size / 4 - 1]);
+  }
+
+  // Step 2b: GPU results read back by the CPU in every host-visible memory type (readback.h):
+  // a fill, a cleared image and a drawn one copied into a buffer, cold and CPU-dirty.
+  {
+    struct RbDevice rb = {.device = device, .family = queue_family, .log = Log};
+    vkGetDeviceQueue(device, queue_family, 0, &rb.queue);
+    vkGetPhysicalDeviceMemoryProperties(gpu, &rb.mem);
+    const uint64_t t0 = sceKernelGetProcessTime();
+    const int wrong = RbLoad(&rb, vkGetDeviceProcAddr) ? -1 : RbRunAll(&rb);
+    Log("step 2b: readback %d wrong in %llu us\n", wrong,
+        (unsigned long long)(sceKernelGetProcessTime() - t0));
   }
 
   // Step 3: triangle on the TV.

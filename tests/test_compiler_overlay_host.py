@@ -30,7 +30,7 @@ enum {S_T_COMPILER_NO_PROGRAM=1,S_T_COMPILER_FAILED,S_T_COMPILER_SAVED};
 static const char *lang_words[]={"es","en"},*cursor_words[]={"game","always","hidden"},*fps_words[]={"off","30","60","auto"},*type_words[]={"generic","x360"};
 static const int fps_values[]={0,30,60,-1};
 static const char *strings[2][1]={{"es"},{"en"}};
-static struct {char name[64];int mode,stretch,fps,fg,pad,swapsticks,swapbuttons;} cursor_saved[64];
+static struct {char name[64];int mode,stretch,fps,fg,pad,swapsticks,swapbuttons,rsmouse;} cursor_saved[64];
 static int cursor_saved_count,compiler_choice,compiler_saved,lang,lang_choice,toast;
 static char cursor_program[64];
 static const char *str(int id){return id==S_T_COMPILER_SAVED?"saved":id==S_T_COMPILER_FAILED?"failed":"no program";}

@@ -2,11 +2,17 @@
  * W071 (H2): a Windows console program that uses Vulkan through vulkan-1.dll, as any
  * Windows program does: instance, physical devices, device, and a GPU fill of a
  * host-visible buffer checked by the CPU, with timings. It prints to the console and to
- * C:\orbis\vkprobe64.txt. Each Vulkan result is printed; a failure stops the probe. */
+ * C:\orbis\vkprobe64.txt. Each Vulkan result is printed; a failure stops the probe.
+ * GPU readback (Virtua Fighter 3 Recomp's start-up check): native/vk_probe/readback.h's cases, a fill,
+ * a cleared and a drawn image copied into a buffer of each host-visible memory type, through winevulkan;
+ * "readback ... WRONG" lines say which, and whether an invalidate or a clflush of the range fixes it. */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
 #include <vulkan/vulkan_core.h>
+#include "../../native/vk_probe/shaders/triangle_frag.h"
+#include "../../native/vk_probe/shaders/triangle_vert.h"
+#include "../../native/vk_probe/readback.h"
 
 static FILE *out;
 
@@ -175,6 +181,15 @@ int main(void)
         QueryPerformanceCounter( &t1 );
         say( "100 GPU fills of 1 MiB checked by the CPU: last %#x, %lld us per fill\n", data[0],
              (t1.QuadPart - t0.QuadPart) * 10000 / frequency.QuadPart );
+        {
+            struct RbDevice rb = {.device = device, .queue = queue, .family = 0, .mem = mem, .log = say};
+            int wrong;
+            QueryPerformanceCounter( &t0 );
+            wrong = RbLoad( &rb, vkGetDeviceProcAddr ) ? -1 : RbRunAll( &rb );
+            QueryPerformanceCounter( &t1 );
+            say( "readback: %d wrong in %lld us\n", wrong, (t1.QuadPart - t0.QuadPart) * 1000000 / frequency.QuadPart );
+            if (wrong) goto done;
+        }
         say( "vkprobe64: PASSED\n" );
     }
 done:

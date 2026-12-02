@@ -29,6 +29,8 @@
 #include "pw_wine_net.h"
 #include "pw_trace.h"
 #include "pop_loader_spawn.h"
+#include "hw_gpu_env.h"  /* 05.09: RADV/ACO/DXVK switches without a rebuild */
+#include "hw_dxvk_defaults.h"  /* 05.18: DXVK options for every program in the title */
 #include <limits.h>
 #include <pthread.h>
 /* W001 and W002 sources and evidence: reports/wine-hardware-w00N/release-w00N. */
@@ -36,7 +38,7 @@
 /* the release name shown next to the version on the start screen; HW_BUILD stays the technical identity
  * (logs, state folder, update ledger) */
 #ifndef HW_RELEASE
-#define HW_RELEASE "ALPHA-3"
+#define HW_RELEASE "ALPHA-4"
 #endif
 #ifndef HW_VERSION
 #define HW_VERSION "04.02"
@@ -703,8 +705,15 @@ extern int __real_vfprintf(FILE *,const char *,va_list);
 int __wrap_vfprintf(FILE *stream,const char *format,va_list ap)
 {
     if(!console_stream(stream))return __real_vfprintf(stream,format,ap);
-    char text[4096];int n=vsnprintf(text,sizeof(text),format,ap);
-    if(n<0)return n;
+    /* alpha-4: a longer message is written whole (RADV_DEBUG=asm prints each shader's
+     * disassembly with one fprintf: cut at 4 KB, run-0122). */
+    char text[4096];va_list again;va_copy(again,ap);
+    int n=vsnprintf(text,sizeof(text),format,ap);
+    if(n<0){va_end(again);return n;}
+    char *whole=n<(int)sizeof(text)?NULL:malloc((size_t)n+1);
+    if(whole)vsnprintf(whole,(size_t)n+1,format,again);
+    va_end(again);
+    if(whole){__wrap_write(STDERR_FILENO,whole,(size_t)n);free(whole);return n;}
     __wrap_write(STDERR_FILENO,text,(size_t)(n<(int)sizeof(text)?n:(int)sizeof(text)-1));return n;
 }
 int __wrap_fprintf(FILE *stream,const char *format,...)
@@ -812,6 +821,23 @@ static void shader_cache_setup(void)
     }
     const char *dir=getenv("MESA_SHADER_CACHE_DIR"),*disable=getenv("MESA_SHADER_CACHE_DISABLE");
     note(HW_BUILD " shader_cache dir=%s disable=%s mkdir_errno=%d\n",dir?dir:"-",disable?disable:"-",dir_rc);
+    /* alpha-4: ACO reads ACO_DEBUG once per process (aco::init, call_once), and the first RADV device (the
+     * sink's, long before Wine starts) already calls it through aco_get_codegen_flags. As a --env= argument
+     * (05.09) an ACO_ line of gpu-env.txt came too late and was never seen (05.15 runs 0130-0144: liveinfo
+     * printed nothing). Those lines are set here too, before any Vulkan instance; the --env= copies stay. */
+    FILE *file=fopen(HW_GPU_ENV,"r");
+    if(file) {
+        static char lines[HW_GPU_ENV_MAX][HW_GPU_ENV_LEN];
+        int rejected=0,taken=hw_gpu_env_parse(file,lines,HW_GPU_ENV_MAX,&rejected);
+        fclose(file);
+        for(int i=0;i<taken;i++) {
+            char *name=lines[i]+6,*eq=strchr(name,'=');  /* "--env=NAME=VALUE" */
+            if(strncmp(name,"ACO_",4) || !eq) continue;
+            *eq=0;
+            int rc=setenv(name,eq+1,1);
+            note(HW_BUILD " PWGPUENV early %s=%s rc=%d\n",name,eq+1,rc);
+        }
+    }
 }
 /* Platform facts the Wine path layer relies on, each with its own error code. */
 static void platform_probes(void)
@@ -1138,6 +1164,17 @@ static void *log_sync(void *arg)
 }
 int main(void)
 {
+#if PW_IMAGE_VIEW_FD_RELEASE
+    /* Development candidate only; the server reads this before releasing any image fd.
+     * Respect an explicit environment override for the control run. Not access(): in this
+     * title's libc it fails for every path (04.98 on hardware kept the release on with the
+     * marker present); the kernel's stat with its own struct, as the other markers here. */
+    OrbisKernelStat fd_release_marker;
+    const int fd_release_off_rc=sceKernelStat("/data/orbisdesk/image-view-fd-release.off",&fd_release_marker);
+    if(fd_release_off_rc==0)
+        setenv("WINE_PS4_IMAGE_VIEW_FD_RELEASE","0",1);
+    else setenv("WINE_PS4_IMAGE_VIEW_FD_RELEASE","1",0);
+#endif
     /* 04.83: the native-fault lines of pw_wine_signals.c use thread-local storage, which the separate-process
      * PRX (pop-wine-child.prx, same object, no main here) cannot reach: only the title turns them on */
     extern int pw_native_fault_diag;
@@ -1155,7 +1192,26 @@ int main(void)
     {extern int pw_native_log_fd;pw_native_log_fd=log_fd;}  /* W253: platform/ps4/pw_wine_signals.c's lost-signal line */
     note(HW_BUILD " entered_launcher log=%s\n",path);
     note(HW_BUILD " app_version=" HW_VERSION " release=" HW_RELEASE "\n");
+    /* 05.17: the stall sampler (platform/ps4/pw_stall_sample.c) runs only with its marker, next to this run's log */
+    {
+        struct stat marker;
+        if(!stat("/data/orbisdesk/stallsample.on",&marker)) {
+            char sample[192];
+            snprintf(sample,sizeof(sample),"%.*s-sample.txt",(int)(strlen(path)-4),path);
+            setenv("PW_STALLSAMPLE",sample,1);
+            note(HW_BUILD " PWSAMPLE marker output=%s\n",sample);
+        }
+    }
     redirect_stderr();
+#if PW_IMAGE_VIEW_FD_RELEASE
+    {
+        const char *applied=getenv("WINE_PS4_IMAGE_VIEW_FD_RELEASE");
+        note(HW_BUILD " image_view_fd_release marker=/data/orbisdesk/image-view-fd-release.off stat_rc=0x%x marker_present=%d applied=%s\n",
+             (unsigned)fd_release_off_rc,fd_release_off_rc==0,applied?applied:"(unset)");
+        extern void pw_wine_resource_snapshot(const char *);
+        pw_wine_resource_snapshot("title-start");
+    }
+#endif
     {pthread_t sync_thread;int sync_rc=pthread_create(&sync_thread,NULL,log_sync,NULL);note(HW_BUILD " log_sync rc=%d\n",sync_rc);}
     install_crash_handler();
     trace_setup();
@@ -1239,7 +1295,7 @@ int main(void)
      * with controller input (native/hw_pad.c); explorer runs until the app closes. */
     enum {MAX_LAUNCH_ARGS=16};  /* W265 (W263: PoP, Worms 3D): was 6, as the switch's */
     static char exe_arg[300],wine_args[MAX_LAUNCH_ARGS][300];
-    char *args[29+MAX_LAUNCH_ARGS+MAX_SWITCH_ENV]={"wine-" HW_BUILD,"--prepared-prefix",exe_arg,"--env=WINE_PS5_DESKTOP=1280x720"};
+    char *args[29+MAX_LAUNCH_ARGS+MAX_SWITCH_ENV+HW_GPU_ENV_MAX]={"wine-" HW_BUILD,"--prepared-prefix",exe_arg,"--env=WINE_PS5_DESKTOP=1280x720"};
     int argc=4;
     snprintf(exe_arg,sizeof(exe_arg),"--wine-exe=" HW_EXE);
     /* W043: a program started from the desktop (HW_NEXT) comes first, once */
@@ -1546,6 +1602,24 @@ int main(void)
         int use_cache=stat("/data/orbisdesk/perf-descriptor-cache.off",&control)!=0;
         args[argc++]=use_cache?descriptor_on:descriptor_off;
         if(!use_cache||pw_perf_on()) note(HW_BUILD " PW_DESCRIPTOR_CACHE requested=%d\n",use_cache);
+    }
+    {   /* 05.09: driver switches from /data/orbisdesk/gpu-env.txt (hw_gpu_env.h), last so they win */
+        static char gpu_env[HW_GPU_ENV_MAX][HW_GPU_ENV_LEN];
+        FILE *file=fopen(HW_GPU_ENV,"r");
+        if(file) {
+            int rejected=0,taken=hw_gpu_env_parse(file,gpu_env,HW_GPU_ENV_MAX,&rejected);
+            fclose(file);
+            for(int i=0;i<taken;i++) args[argc++]=gpu_env[i];
+            note(HW_BUILD " PWGPUENV file=%s taken=%d rejected=%d\n",HW_GPU_ENV,taken,rejected);
+        }
+    }
+    {   /* 05.18: DXVK's defaults (hw_dxvk_defaults.h), after gpu-env.txt and the starter's variables: an explicit
+         * DXVK_CONFIG keeps the options it names and gets the others */
+        static char dxvk_config[1024];
+        const char *user=NULL;
+        for(int i=4;i<argc;i++) if(!strncmp(args[i],"--env=DXVK_CONFIG=",18)) user=args[i]+18;
+        if(hw_dxvk_config(user,dxvk_config,sizeof(dxvk_config))) args[argc++]=dxvk_config;
+        else note(HW_BUILD " PWDXVKCONFIG kept=user reason=too_long\n");
     }
     args[argc]=NULL;
     for(int i=2;i<argc;i++) note(HW_BUILD " launch_arg %s\n",args[i]);

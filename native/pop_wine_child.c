@@ -26,6 +26,7 @@
 #include <unistd.h>
 
 extern void __wine_main(int, char **);
+extern void pw_wine_resource_snapshot(const char *);
 /* OpenOrbis libc (musl): what crt1's __libc_start_main does before main -- environ, the auxiliary vector,
  * hwcap, program name. A PRX never runs it, so libc.auxv stayed NULL and getauxval() faulted on hardware
  * (2026-11-12, klog: SIGSEGV reading 0 in __getauxval right after the main image load). This libc's
@@ -59,6 +60,9 @@ void pop_wine_child_log(const char *line){ clog("%s", line); }
 /* Wine leaves through exit(); the status is the Windows process's exit code */
 void __wrap_exit(int status) __attribute__((noreturn));
 void __wrap_exit(int status){
+#if PW_PERF_DIAGNOSTICS
+    pw_wine_resource_snapshot("child-exit");
+#endif
     clog("{\"build\":\"P017\",\"event\":\"wine_exit\",\"status\":%d}", status);
     __real_exit(status);
 }
@@ -745,6 +749,9 @@ __attribute__((visibility("default"))) int pop_wine_child_run(int server_fd, con
         clog("{\"build\":\"P024\",\"event\":\"title_watch\",\"rc\":%d}", pthread_create(&watch, NULL, title_watch, NULL));
     }
     pw_pop_surface_start();
+#if PW_PERF_DIAGNOSTICS
+    pw_wine_resource_snapshot("child-before-wine");
+#endif
     clog("{\"build\":\"P017\",\"event\":\"wine_main\",\"argc\":%d}", wine_argc);
     __wine_main(wine_argc, wine_argv);
     clog("{\"build\":\"P017\",\"event\":\"wine_main_returned\"}");

@@ -85,7 +85,7 @@ std::vector<CoverPick> StoreCovers(Shell& shell, const std::string& name, const 
     }
     if (!apps.empty()) break;
   }
-  trace_note("PWSTEAM nonsteam cover_search named=%d terms=%zu tried=%d suggest=%ld search=%ld items=%ld results=%d "
+  note("PWSTEAM nonsteam cover_search named=%d terms=%zu tried=%d suggest=%ld search=%ld items=%ld results=%d "
        "not_games=%d other_names=%d apps=%zu",
        named, terms.size(), tried, suggest_status, search_status, items_status, results, not_games, other_names,
        apps.size());
@@ -111,48 +111,79 @@ std::vector<CoverPick> StoreCovers(Shell& shell, const std::string& name, const 
   return picks;
 }
 
-// Wikipedia's article image for the game, when Steam's store has none (orbisdesk::ParseWikipediaCovers says
-// which articles count): each term in turn until one has a match.
+// Wikipedia's article image for the game (orbisdesk::ParseWikipediaCovers says which articles count): for each of
+// WikipediaTerms (or the one term the user typed), the term's own article (its title, "<term> (video game)",
+// redirects followed), then the search; until one has a match. Since 2026-11-29 asked for every game, not only when
+// Steam's store had none.
 std::vector<CoverPick> WikipediaCovers(Shell& shell, const std::string& name, const std::string& program, bool named,
-                                       int most) {
+                                       int most, const std::string& typed = "") {
   std::vector<CoverPick> picks;
   steam::HttpClient http(shell.context.ca);
   std::vector<std::uint8_t> body;
-  const auto terms = orbisdesk::StoreSearchTerms(name, program, named);
-  int tried = 0, articles = 0;
-  long status = 0;
+  const auto terms = typed.empty() ? orbisdesk::WikipediaTerms(name, program, named) : std::vector<std::string>{typed};
+  int tried = 0, requests = 0, articles = 0, images = 0;
+  long status = 0, image_status = 0;
   for (const auto& term : terms) {
     ++tried;
-    body.clear();
-    status = FetchUrl(http, orbisdesk::WikipediaSearchUrl(term), &body, 1 << 20, orbisdesk::kWikimediaUserAgent);
-    if (status != 200) continue;
-    const auto covers = orbisdesk::ParseWikipediaCovers(std::string(body.begin(), body.end()), name, program, named);
-    articles += static_cast<int>(covers.size());
-    for (const auto& cover : covers) {
-      if (static_cast<int>(picks.size()) >= most) break;
+    for (int search = 0; search < 2 && picks.empty(); ++search) {
       body.clear();
-      if (FetchUrl(http, cover.image, &body, 4 << 20, orbisdesk::kWikimediaUserAgent) != 200) continue;
-      CoverPick pick;
-      pick.kind = 0;
-      pick.provider = "wikipedia";
-      // a box cover is portrait; anything wider is letterboxed like a store header
-      const bool portrait = cover.width > 0 && cover.height * 5 >= cover.width * 6;
-      const bool ok = portrait ? orbisdesk::Covers::Decode(body.data(), body.size(), &pick.pixels)
-                               : orbisdesk::Covers::DecodeLandscape(body.data(), body.size(), &pick.pixels);
-      if (ok) picks.push_back(std::move(pick));
+      ++requests;
+      status = FetchUrl(http, search ? orbisdesk::WikipediaSearchUrl(term) : orbisdesk::WikipediaTitleUrl(term), &body, 1 << 20,
+                        orbisdesk::kWikimediaUserAgent);
+      if (status != 200) continue;
+      const auto covers = orbisdesk::ParseWikipediaCovers(std::string(body.begin(), body.end()), typed.empty() ? name : typed,
+                                                          program, named || !typed.empty(), term);
+      articles += static_cast<int>(covers.size());
+      for (const auto& cover : covers) {
+        if (static_cast<int>(picks.size()) >= most) break;
+        body.clear();
+        ++images;
+        image_status = FetchUrl(http, cover.image, &body, 4 << 20, orbisdesk::kWikimediaUserAgent);
+        if (image_status != 200) continue;
+        CoverPick pick;
+        pick.kind = 0;
+        pick.provider = "wikipedia";
+        // a box cover is portrait; anything wider is letterboxed like a store header
+        const bool portrait = cover.width > 0 && cover.height * 5 >= cover.width * 6;
+        const bool ok = portrait ? orbisdesk::Covers::Decode(body.data(), body.size(), &pick.pixels)
+                                 : orbisdesk::Covers::DecodeLandscape(body.data(), body.size(), &pick.pixels);
+        if (ok) picks.push_back(std::move(pick));
+      }
     }
     if (!picks.empty()) break;
   }
-  trace_note("PWSTEAM nonsteam wiki_search named=%d terms=%zu tried=%d status=%ld articles=%d covers=%zu", named, terms.size(),
-       tried, status, articles, picks.size());
+  note("PWSTEAM nonsteam wiki_search named=%d typed=%d terms=%zu tried=%d requests=%d status=%ld articles=%d images=%d "
+             "image_status=%ld covers=%zu",
+             named, !typed.empty(), terms.size(), tried, requests, status, articles, images, image_status, picks.size());
   return picks;
 }
 
-// Steam's store first, else Wikipedia; logs which one gave the covers
+// The images whose name says "cover" in the game's folder (orbisdesk::FindLocalCovers), drawn as a tile
+std::vector<CoverPick> LocalCovers(const orbisdesk::NonSteamGame& game, int most) {
+  std::vector<CoverPick> picks;
+  const auto paths = orbisdesk::FindLocalCovers(game.program);
+  for (const auto& path : paths) {
+    if (static_cast<int>(picks.size()) >= most) break;
+    std::string bytes;
+    int error = 0;
+    CoverPick pick;
+    pick.kind = 1;
+    pick.provider = "local";
+    if (ReadAll(path, &bytes, &error) &&
+        orbisdesk::Covers::Decode(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), &pick.pixels))
+      picks.push_back(std::move(pick));
+  }
+  note("PWSTEAM nonsteam local_covers files=%zu decoded=%zu", paths.size(), picks.size());
+  return picks;
+}
+
+// The cover a game gets when it is added without one chosen: an image in its folder named "cover", else Steam's
+// store, else Wikipedia; logs which one gave it
 std::vector<CoverPick> FindCovers(Shell& shell, const orbisdesk::NonSteamGame& game, int most) {
-  auto picks = StoreCovers(shell, game.name, game.program, game.named, most);
+  auto picks = LocalCovers(game, most);
+  if (picks.empty()) picks = StoreCovers(shell, game.name, game.program, game.named, most);
   if (picks.empty()) picks = WikipediaCovers(shell, game.name, game.program, game.named, most);
-  trace_note("PWSTEAM nonsteam cover provider=%s found=%zu", picks.empty() ? "none" : picks[0].provider.c_str(), picks.size());
+  note("PWSTEAM nonsteam cover provider=%s found=%zu", picks.empty() ? "none" : picks[0].provider.c_str(), picks.size());
   return picks;
 }
 
@@ -239,12 +270,17 @@ bool Keyboard(const std::string& field, const bp::Cover& cover, std::string* tex
 }
 
 // ---- the browser: a file with one of `extensions` (Windows path), or "" when cancelled ----
-std::string BrowseFor(const std::string& label, const std::vector<std::string>& extensions, const std::string& note_text) {
+// `start`: a console folder the browser opens in, listed first as "Game folder" (a Steam game's executable)
+std::string BrowseFor(const std::string& label, const std::vector<std::string>& extensions, const std::string& note_text,
+                      const std::string& start = "") {
   const auto& roots = orbisdesk::Roots();
   struct Place {
     std::string name, unix_path;
   };
-  std::vector<Place> places = {{"C: Windows", roots.drive_c}, {"Z: Internal", roots.z}};
+  std::vector<Place> places;
+  if (!start.empty() && orbisdesk::PathExists(start)) places.push_back({"Game folder", start});
+  places.push_back({"C: Windows", roots.drive_c});
+  places.push_back({"Z: Internal", roots.z});
   for (std::size_t i = 0; i < roots.usb.size(); ++i)
     if (orbisdesk::PathExists(roots.usb[i]))
       places.push_back({std::string(1, static_cast<char>('D' + i)) + ": USB " + std::to_string(i), roots.usb[i]});
@@ -349,27 +385,56 @@ std::string BrowseFor(const std::string& label, const std::vector<std::string>& 
 }
 
 // ---- the cover screen: the user's choice, or false when they backed out ----
+// Since 2026-11-29: first the images in the game's folder whose name says "cover", then Steam's store matches,
+// then Wikipedia's article image, always asked for; a "SEARCH WIKIPEDIA" tile looks again by a name the user types;
+// then an image chosen on the console and the plain tile.
 bool ChooseCover(Shell& shell, const orbisdesk::NonSteamGame& game, CoverPick* out) {
   Splash("LOOKING FOR A COVER");
-  auto store = FindCovers(shell, game, 3);
-  trace_note("PWSTEAM nonsteam cover_lookup matches=%zu", store.size());
+  std::vector<CoverPick> found = LocalCovers(game, 2);
+  const std::size_t local_count = found.size();
+  auto store = StoreCovers(shell, game.name, game.program, game.named, 2);
+  const std::size_t store_count = store.size();
+  for (auto& pick : store) found.push_back(std::move(pick));
+  auto wiki = WikipediaCovers(shell, game.name, game.program, game.named, 1);
+  bool wiki_found = !wiki.empty();
+  for (auto& pick : wiki) found.push_back(std::move(pick));
+  note("PWSTEAM nonsteam cover_lookup local=%zu store=%zu wikipedia=%d", local_count, store_count, wiki_found);
+  std::string wiki_term;  // what the user typed on the SEARCH WIKIPEDIA tile
   CoverPick file_pick;
   file_pick.kind = 1;
-  std::vector<sd_image> images(store.size() + 1);
   int selected = 0;
   for (;;) {
+    std::vector<sd_image> images(found.size() + 1);
     bp::CoverChoiceView view;
     view.title = game.name;
-    for (std::size_t i = 0; i < store.size(); ++i) {
-      images[i] = {orbisdesk::Covers::kWidth, orbisdesk::Covers::kHeight, store[i].pixels.data()};
+    std::size_t store_seen = 0;
+    for (std::size_t i = 0; i < found.size(); ++i) {
+      const auto& pick = found[i];
+      images[i] = {orbisdesk::Covers::kWidth, orbisdesk::Covers::kHeight, pick.pixels.data()};
       bp::CoverChoice choice;
       choice.cover.app = game.id;
       choice.cover.name = game.name;
       choice.cover.art = &images[i];
-      choice.label = i == 0 ? ProviderLabel(store[i]) : std::string("OTHER MATCH \xc2\xb7 ") + (store[i].provider == "wikipedia" ? "WIKIPEDIA" : "STEAM");
-      choice.sub = i == 0 ? "BEST MATCH FOR THE NAME" : std::to_string(i + 1) + " OF " + std::to_string(store.size());
+      if (pick.provider == "local") {
+        choice.label = "IN THE GAME'S FOLDER";
+        choice.sub = "AN IMAGE NAMED COVER";
+      } else if (pick.provider == "wikipedia") {
+        choice.label = "FROM WIKIPEDIA";
+        choice.sub = wiki_term.empty() ? "THE GAME'S ARTICLE" : "FOUND AS " + Upper(wiki_term);
+      } else {
+        choice.label = store_seen == 0 ? "FROM STEAM'S STORE" : "OTHER MATCH \xc2\xb7 STEAM";
+        choice.sub = store_seen == 0 ? "BEST MATCH FOR THE NAME" : std::to_string(store_seen + 1) + " OF " + std::to_string(store_count);
+        ++store_seen;
+      }
       view.choices.push_back(choice);
     }
+    const int search_at = static_cast<int>(view.choices.size());
+    bp::CoverChoice search;
+    search.cover.app = game.id;
+    search.cover.name = game.name;
+    search.label = "SEARCH WIKIPEDIA";
+    search.sub = wiki_found ? "BY ANOTHER NAME" : "NOTHING FOUND \xc2\xb7 TRY A NAME";
+    view.choices.push_back(search);
     bp::CoverChoice file;
     file.cover.app = game.id;
     file.cover.name = game.name;
@@ -389,20 +454,45 @@ bool ChooseCover(Shell& shell, const orbisdesk::NonSteamGame& game, CoverPick* o
     const int n = static_cast<int>(view.choices.size());
     if (selected >= n) selected = n - 1;
     view.selected = selected;
-    view.note = store.empty() ? "Neither Steam's store nor Wikipedia has a game by this name, or they could not be reached. Rename "
-                                "the game to look again."
-                              : "The art is found by the game's name, on Steam's store, else on Wikipedia, and kept on the console. Only the picture "
-                                "comes from the store.";
-    view.hints = {{bp::kNoButton, bp::kLeftRight, "CHOOSE"}, {bp::kCross, "", "USE THIS COVER"}, {bp::kCircle, "", "BACK"}};
+    view.note = found.empty()
+                    ? "No image named cover in the game's folder, and neither Steam's store nor Wikipedia has a game by this "
+                      "name, or they could not be reached. SEARCH WIKIPEDIA looks again by a name you type."
+                    : "Covers come from the game's folder, then Steam's store and Wikipedia, found by the game's name, and are "
+                      "kept on the console. Only the picture is taken.";
+    view.hints = {{bp::kNoButton, bp::kLeftRight, "CHOOSE"}, {bp::kCross, "", selected == search_at ? "SEARCH" : "USE THIS COVER"},
+                  {bp::kCircle, "", "BACK"}};
     Present([&](bp::Painter& p) { bp::DrawCoverChoice(p, view); });
     const unsigned button = steam_ui_wait(STEAM_UI_LEFT | STEAM_UI_RIGHT | STEAM_UI_CROSS | STEAM_UI_CIRCLE);
     if (button == STEAM_UI_CIRCLE) return false;
     if (button == STEAM_UI_LEFT && selected > 0) --selected;
     else if (button == STEAM_UI_RIGHT && selected + 1 < n) ++selected;
     else if (button == STEAM_UI_CROSS) {
-      if (selected < static_cast<int>(store.size())) {
-        *out = store[static_cast<std::size_t>(selected)];
+      if (selected < search_at) {
+        *out = found[static_cast<std::size_t>(selected)];
         return true;
+      }
+      if (selected == search_at) {
+        // Wikipedia by a typed name: the earlier Wikipedia tile is replaced by what this finds
+        std::string term = wiki_term.empty() ? game.name : wiki_term;
+        bp::Cover cover;
+        cover.app = game.id;
+        cover.name = game.name;
+        if (!Keyboard("SEARCH WIKIPEDIA", cover, &term, 100) || orbisdesk::CleanName(term).empty()) continue;
+        term = orbisdesk::CleanName(term);
+        Splash("SEARCHING WIKIPEDIA");
+        auto again = WikipediaCovers(shell, game.name, game.program, true, 1, term);
+        if (again.empty()) {
+          StorageMessage("SEARCH WIKIPEDIA\nNO ARTICLE ABOUT A VIDEO GAME CALLED " + Upper(term) +
+                         " WITH AN IMAGE WAS FOUND, OR WIKIPEDIA COULD NOT BE REACHED.");
+          continue;
+        }
+        found.erase(std::remove_if(found.begin(), found.end(), [](const CoverPick& p) { return p.provider == "wikipedia"; }),
+                    found.end());
+        found.push_back(std::move(again[0]));
+        wiki_term = term;
+        wiki_found = true;
+        selected = static_cast<int>(found.size()) - 1;
+        continue;
       }
       if (selected == n - 1) {
         *out = CoverPick{};
@@ -426,6 +516,7 @@ bool ChooseCover(Shell& shell, const orbisdesk::NonSteamGame& game, CoverPick* o
     }
   }
 }
+
 
 // ---- step 2 and Edit: name, program, folder, options, cover. True when saved. ----
 bool DetailsScreen(Shell& shell, orbisdesk::NonSteamGame* game, bool adding, CoverPick* cover, bool* cover_chosen) {
@@ -534,7 +625,7 @@ bool StoreGames(const std::vector<orbisdesk::NonSteamGame>& games) {
 // Adds `adds` with their covers (the store's best match where none was chosen); true when the list was saved.
 bool AddGames(Shell& shell, std::vector<orbisdesk::NonSteamGame> adds, std::vector<CoverPick> covers, std::vector<bool> chosen) {
   auto games = orbisdesk::LoadNonSteamGames(NONSTEAM_FILE);
-  int store = 0;
+  int store = 0, wikipedia = 0, local = 0;
   for (std::size_t i = 0; i < adds.size(); ++i) {
     auto& game = adds[i];
     CoverPick pick = covers[i];
@@ -545,6 +636,8 @@ bool AddGames(Shell& shell, std::vector<orbisdesk::NonSteamGame> adds, std::vect
       if (!found.empty()) pick = std::move(found[0]);
     }
     store += pick.kind == 0;
+    wikipedia += pick.provider == "wikipedia";
+    local += pick.provider == "local";
     game.cover = CoverSource(pick);
     SaveCover(shell, game.id, pick);
     games.erase(std::remove_if(games.begin(), games.end(), [&](const orbisdesk::NonSteamGame& g) { return g.id == game.id; }),
@@ -552,7 +645,7 @@ bool AddGames(Shell& shell, std::vector<orbisdesk::NonSteamGame> adds, std::vect
     games.push_back(game);
   }
   const bool ok = StoreGames(games);
-  note("PWSTEAM nonsteam added count=%zu store_covers=%d saved=%d", adds.size(), store, ok);
+  note("PWSTEAM nonsteam added count=%zu store_covers=%d wikipedia=%d local=%d saved=%d", adds.size(), store, wikipedia, local, ok);
   if (!ok) StorageMessage("ADD A NON-STEAM GAME\nTHE LIST OF GAMES COULD NOT BE SAVED ON THE CONSOLE.");
   shell.nonsteam_dirty = true;
   return ok;
@@ -597,7 +690,7 @@ void AddNonSteam(Shell& shell) {
   const auto found = orbisdesk::FindNonSteamGames(known, skip);
   int shortcuts = 0;
   for (const auto& c : found) shortcuts += c.shortcut;
-  trace_note("PWSTEAM nonsteam found shortcuts=%d folders=%d ms=%lld", shortcuts, static_cast<int>(found.size()) - shortcuts,
+  note("PWSTEAM nonsteam found shortcuts=%d folders=%d looked=%d ms=%lld", shortcuts, static_cast<int>(found.size()) - shortcuts, orbisdesk::LastSearchFolders(),
        static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()));
   std::vector<bool> ticked(found.size(), false);
   int selected = 0;
@@ -776,7 +869,7 @@ void ChangeNonSteamCover(Shell& shell, const Game& game) {
     if (g.id == game.app) g.cover = CoverSource(pick);
   StoreGames(games);
   SaveCover(shell, game.app, pick);
-  note("PWSTEAM nonsteam cover kind=%d provider=%s", pick.kind, pick.kind == 0 ? pick.provider.c_str() : "-");
+  note("PWSTEAM nonsteam cover kind=%d provider=%s", pick.kind, pick.provider.empty() ? (pick.kind == 1 ? "file" : "-") : pick.provider.c_str());
 }
 
 void NonSteamScreen(Shell& shell, const Game& game) {
@@ -825,5 +918,133 @@ void NonSteamScreen(Shell& shell, const Game& game) {
       case kNsCheck: break;
     }
     RefreshGame(shell, game);
+  }
+}
+
+// ---- an installed Steam game's executable (2026-11-29) ----
+// The EXECUTABLE button on a Steam game's page edits what Play starts the way Edit does for a non-Steam game: the
+// program (any exe in the game's folder), the folder it starts in and its launch options (orbisdesk::LaunchOverride,
+// kept in the game's folder). Saving, or going back to Steam's entry, rewrites the launch plan and the shortcuts, as a
+// launch mode change does. Logs carry outcomes only.
+
+// `unix_path` as a path in the game's folder `root` ('/' separators, "" for the folder itself); false when outside
+bool InGameFolder(const std::string& root, const std::string& unix_path, std::string* relative) {
+  const std::string a = orbisdesk::LowerAscii(unix_path), b = orbisdesk::LowerAscii(root);
+  if (a == b) {
+    relative->clear();
+    return true;
+  }
+  if (a.size() <= b.size() + 1 || a.compare(0, b.size(), b) != 0 || a[b.size()] != '/') return false;
+  *relative = unix_path.substr(root.size() + 1);
+  return true;
+}
+
+void ApplyLaunchChange(const Game& game, const std::string& root, const orbisdesk::InstalledRecord& record) {
+  RefreshLaunchPlan(game.app);
+  orbisdesk::InstallResult installed;
+  installed.ok = true;
+  installed.launches = record.launches;
+  installed.checks = record.checks;
+  const auto links = orbisdesk::WriteGameShortcuts(game.app, game.name, installed, root, record.language, "", ReadColdClient(root).on);
+  note("PWSTEAM launch_exe shortcuts desktop=%d start=%d launcher=%d failed=%d", !links.desktop.empty(), !links.start.empty(),
+       links.launcher, links.failed);
+}
+
+void SteamExecutableScreen(Shell& shell, const Game& game, const orbisdesk::InstalledRecord& record) {
+  const std::string root = GameRoot(game.app);
+  if (root.empty()) return;
+  auto edited = orbisdesk::ReadLaunchOverride(root);
+  const bool had = edited.set;
+  auto windows = [&](const std::string& relative) {
+    return relative.empty() || relative == "." ? orbisdesk::StorageWindowsPath(root, "") : orbisdesk::StorageWindowsPath(root, relative);
+  };
+  auto program_folder = [&] {
+    const auto slash = edited.program.rfind('/');
+    return slash == std::string::npos ? std::string() : edited.program.substr(0, slash);
+  };
+  trace_note("PWSTEAM launch_exe open chosen=%d", had);
+  int selected = 0;
+  for (;;) {
+    bp::DetailsView view;
+    view.label = "EXECUTABLE";
+    view.cover = CoverFor(shell, game);
+    view.title = game.name;
+    const std::string steams = record.executable.empty() ? "STEAM'S ENTRY" : "STEAM'S: " + Basename(record.executable);
+    view.rows = {{"Program", edited.set ? windows(edited.program) : steams, false, !edited.set},
+                 {"Start in", edited.set ? windows(edited.folder.empty() ? program_folder() : edited.folder) : "AS STEAM SAYS", false, !edited.set},
+                 {"Launch options", edited.set ? (edited.arguments.empty() ? "NONE" : edited.arguments) : "AS STEAM SAYS", false, !edited.set}};
+    view.buttons = {"SAVE", "USE STEAM'S", "CANCEL"};
+    view.selected = selected;
+    view.note = "Play, the game's Desktop and Start shortcuts and Steam links start the program chosen here, in the launch mode "
+                "the game has. It is kept in the game's folder: it stays after restarts, Verify and moves. Only programs in "
+                "the game's folder can be chosen.";
+    view.hints = {{bp::kNoButton, bp::kUpDown, "CHOOSE"}, {bp::kCross, "", selected < 3 ? "CHANGE" : "SELECT"},
+                  {bp::kNoButton, "OPTIONS", "SAVE"}, {bp::kCircle, "", "CANCEL"}};
+    Present([&](bp::Painter& p) { bp::DrawDetails(p, view); });
+    const unsigned button = steam_ui_wait(STEAM_UI_UP | STEAM_UI_DOWN | STEAM_UI_LEFT | STEAM_UI_RIGHT | STEAM_UI_CROSS |
+                                          STEAM_UI_CIRCLE | STEAM_UI_OPTIONS);
+    if (button == STEAM_UI_CIRCLE) return;
+    if (button == STEAM_UI_UP && selected > 0) --selected;
+    else if (button == STEAM_UI_DOWN && selected < 5) ++selected;
+    else if ((button == STEAM_UI_LEFT || button == STEAM_UI_RIGHT) && selected >= 3)
+      selected = 3 + (selected - 3 + (button == STEAM_UI_RIGHT ? 1 : 2)) % 3;
+    else if (button == STEAM_UI_OPTIONS || (button == STEAM_UI_CROSS && (selected == 3 || selected == 4))) {
+      if (button == STEAM_UI_CROSS && selected == 4) edited = orbisdesk::LaunchOverride{};
+      if (!edited.set && !had) return;  // nothing to change
+      const bool saved = orbisdesk::WriteLaunchOverride(root, edited);
+      note("PWSTEAM launch_exe set app=%u chosen=%d saved=%d", game.app, edited.set, saved);
+      if (!saved) {
+        StorageMessage("EXECUTABLE\n" + game.name + "\nTHE CHOICE COULD NOT BE SAVED IN THE GAME'S FOLDER.");
+        return;
+      }
+      ApplyLaunchChange(game, root, record);
+      return;
+    } else if (button == STEAM_UI_CROSS && selected == 5) {
+      return;
+    } else if (button == STEAM_UI_CROSS && selected == 0) {
+      const std::string program = BrowseFor("CHOOSE THE PROGRAM", {".exe"},
+                                            "The game's folder is first. Only folders, .exe files and shortcuts are shown; "
+                                            "the name on the right is the one the exe carries.",
+                                            root);
+      if (program.empty()) continue;
+      const std::string unix_path = orbisdesk::WindowsToUnix(program);
+      std::string relative;
+      if (unix_path.empty() || !InGameFolder(root, unix_path, &relative) || relative.empty()) {
+        StorageMessage("EXECUTABLE\nCHOOSE A PROGRAM IN THE GAME'S FOLDER (" + Upper(orbisdesk::StorageWindowsPath(root, "")) + ").");
+        continue;
+      }
+      if (!orbisdesk::ReadExeInfo(unix_path).pe) {
+        StorageMessage("EXECUTABLE\nTHIS FILE IS NOT A WINDOWS PROGRAM.");
+        continue;
+      }
+      edited.set = true;
+      edited.program = relative;
+      edited.folder.clear();
+      edited.arguments.clear();
+      // Steam's own entry for the same exe brings its arguments
+      for (const auto& launch : record.launches)
+        if (orbisdesk::LowerAscii(launch.executable) == orbisdesk::LowerAscii(relative)) edited.arguments = launch.arguments;
+    } else if (button == STEAM_UI_CROSS && selected == 1) {
+      if (!edited.set) {
+        StorageMessage("EXECUTABLE\nCHOOSE THE PROGRAM FIRST. UNTIL THEN THE GAME STARTS AS STEAM SAYS.");
+        continue;
+      }
+      std::string folder = windows(edited.folder.empty() ? program_folder() : edited.folder);
+      if (!Keyboard("START IN", view.cover, &folder, 240)) continue;
+      std::string relative;
+      const std::string unix_path = orbisdesk::WindowsToUnix(folder);
+      if (unix_path.empty() || !orbisdesk::PathExists(unix_path) || !InGameFolder(root, unix_path, &relative)) {
+        StorageMessage("EXECUTABLE\nTHE FOLDER HAS TO BE THE GAME'S FOLDER OR ONE INSIDE IT.");
+        continue;
+      }
+      edited.folder = relative.empty() ? "." : relative;
+    } else if (button == STEAM_UI_CROSS && selected == 2) {
+      if (!edited.set) {
+        StorageMessage("EXECUTABLE\nCHOOSE THE PROGRAM FIRST. UNTIL THEN THE GAME STARTS AS STEAM SAYS.");
+        continue;
+      }
+      std::string options = edited.arguments;
+      if (Keyboard("LAUNCH OPTIONS", view.cover, &options, 240)) edited.arguments = options;
+    }
   }
 }

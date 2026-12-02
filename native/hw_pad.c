@@ -274,7 +274,7 @@ enum {STICK_UP=1,STICK_DOWN=2,STICK_LEFT=4,STICK_RIGHT=8,RSTICK_UP=16,RSTICK_DOW
 static struct {uint32_t button,stick,vk;} profile_keys[PROFILE_KEYS];
 static unsigned profile_count;
 static int profile_active,profile_stick_mouse,profile_touchpad;
-static uint32_t stick_keys_down;
+static uint32_t stick_keys_down,profile_buttons;
 /* W182: sources holding each key. In W181 two sources on one key (cross and the stick up, both
  * VK_UP in SMK's profile) sent their own up: letting go of one released the key while the other
  * still held it, and the kart stopped accelerating. A key goes down with its first source and up
@@ -362,15 +362,19 @@ void pw_hw_pad_profile(const char *exe)
         if(profile_sources[i].button==ORBIS_PAD_BUTTON_TOUCH_PAD) profile_touchpad=1;
     }
     fclose(ini);
-    /* the stick sends the arrows unless the profile names other keys for it or keeps it as pointer */
-    static const struct {uint32_t stick,vk;} arrows[]={{STICK_UP,VK_UP},{STICK_DOWN,VK_DOWN},{STICK_LEFT,VK_LEFT},{STICK_RIGHT,VK_RIGHT}};
+    /* the stick sends WASD unless the profile names other keys for it or keeps it as pointer */
+    static const struct {uint32_t stick,vk;} stick_defaults[]={
+        {STICK_UP,'W'},{STICK_DOWN,'S'},{STICK_LEFT,'A'},{STICK_RIGHT,'D'}};
     /* W248: only for a key profile: one with only rstick lines leaves the emulation as it is */
     for(unsigned a=0;!profile_stick_mouse && (profile_count || stick_set) && a<4 && profile_count<PROFILE_KEYS;a++) {
         unsigned i;
-        for(i=0;i<profile_count;i++) if(profile_keys[i].stick==arrows[a].stick) break;
-        if(i==profile_count) {profile_keys[profile_count].button=0;profile_keys[profile_count].stick=arrows[a].stick;profile_keys[profile_count++].vk=arrows[a].vk;}
+        for(i=0;i<profile_count;i++) if(profile_keys[i].stick==stick_defaults[a].stick) break;
+        if(i==profile_count) {profile_keys[profile_count].button=0;profile_keys[profile_count].stick=stick_defaults[a].stick;profile_keys[profile_count++].vk=stick_defaults[a].vk;}
     }
     profile_active=profile_count>0 || stick_set;
+    /* 05.23: the buttons that send keys, which games then read released */
+    profile_buttons=0;
+    for(unsigned i=0;i<profile_count;i++) profile_buttons|=profile_keys[i].button;
     if(profile_active || rstick_mouse) snprintf(profile_name,sizeof(profile_name),"%s",base);
     fprintf(stderr,"PWPAD profile=%s keys=%u stick=%s rstick=%s speed=%d deadzone=%d\n",base,profile_count,
             profile_stick_mouse?"mouse":"keys",rstick_mouse?"mouse":"-",rstick_speed,rstick_deadzone);
@@ -473,7 +477,7 @@ static void profile_reset(uint32_t *previous)
     for(unsigned i=0;i<sizeof(pad_map)/sizeof(pad_map[0]);i++)
         if(*previous&pad_map[i].button) push(pad_map[i].type,pad_map[i].code,0,"pad");
     *previous=0;
-    stick_keys_down=0;profile_count=0;profile_active=0;profile_stick_mouse=0;profile_touchpad=0;profile_name[0]=0;
+    stick_keys_down=0;profile_buttons=0;profile_count=0;profile_active=0;profile_stick_mouse=0;profile_touchpad=0;profile_name[0]=0;
     rstick_mouse=0;rstick_speed=RSTICK_SPEED;rstick_deadzone=DEADZONE;rstick_fx=rstick_fy=0;  /* W248 */
 }
 static void profile_apply_request(uint32_t *previous)
@@ -523,14 +527,22 @@ static int poll_controller(unsigned reads,uint32_t *previous,int *moved)
     }
     /* 04.57: menus use physical controls; every game-facing path below shares one remap. */
     extern unsigned pw_hw_overlay_input_options(void);
-    pw_pad_remap(&data,pw_hw_overlay_input_options());
+    unsigned input=pw_hw_overlay_input_options();
+    pw_pad_remap(&data,input);
+    /* 05.22: the overlay's RIGHT STICK MOUSE (per EXE): the right stick, as remapped, is mouse motion below, in game
+     * mode too, as a profile's "rstick = mouse" (W248) is; games read it centred. Swap sticks moves both roles. */
+    int rs_mouse=rstick_mouse || (input&PW_PAD_RSTICK_MOUSE);
+    OrbisPadData game=data;
+    pw_pad_game_view(&game,input);
+    /* 05.23: a button the key profile maps sends its key, in game mode too (below), and games no longer see it */
+    pw_pad_hide_buttons(&game,profile_buttons);
     /* W178: the state xinput reads; a new packet number whenever an input changed */
     pthread_mutex_lock(&pad_state_lock);
-    if(pad_last.buttons!=data.buttons || pad_last.connected!=data.connected ||
-       memcmp(&pad_last.leftStick,&data.leftStick,sizeof(data.leftStick)) ||
-       memcmp(&pad_last.rightStick,&data.rightStick,sizeof(data.rightStick)) ||
-       memcmp(&pad_last.analogButtons,&data.analogButtons,sizeof(data.analogButtons))) ++pad_packet;
-    pad_last=data;
+    if(pad_last.buttons!=game.buttons || pad_last.connected!=game.connected ||
+       memcmp(&pad_last.leftStick,&game.leftStick,sizeof(game.leftStick)) ||
+       memcmp(&pad_last.rightStick,&game.rightStick,sizeof(game.rightStick)) ||
+       memcmp(&pad_last.analogButtons,&game.analogButtons,sizeof(game.analogButtons))) ++pad_packet;
+    pad_last=game;
     uint64_t read_us=xinput_read_us;
     pthread_mutex_unlock(&pad_state_lock);
     int gaming=read_us && sceKernelGetProcessTime()-read_us<GAME_MODE_US,changed=0;
@@ -541,9 +553,9 @@ static int poll_controller(unsigned reads,uint32_t *previous,int *moved)
         for(unsigned i=0;gaming && i<sizeof(pad_map)/sizeof(pad_map[0]);i++)
             if(*previous&pad_map[i].button) {push(pad_map[i].type,pad_map[i].code,0,"pad");changed=1;}
         if(gaming && (*previous&ORBIS_PAD_BUTTON_TOUCH_PAD)) {push(3,touch_press_code,0,"touchpad");changed=1;}
-        /* W181: and the profile's keys */
-        for(unsigned vk=0;gaming && vk<PROFILE_TARGETS;vk++)
-            if(profile_held[vk]) {profile_held[vk]=0;profile_send(vk,0);changed=1;}
+        /* W181: and the profile's stick keys. 05.23: its button keys go on in game mode (below), so they stay held */
+        for(unsigned i=0;gaming && i<profile_count;i++)
+            if(profile_keys[i].stick&stick_keys_down && profile_key(profile_keys[i].vk,0)) changed=1;
         if(gaming) stick_keys_down=0;
     }
     int dx=(int)data.leftStick.x-128,dy=(int)data.leftStick.y-128;
@@ -556,7 +568,7 @@ static int poll_controller(unsigned reads,uint32_t *previous,int *moved)
         int rx=(int)data.rightStick.x-128,rdy=(int)data.rightStick.y-128;
         uint32_t stick=profile_stick_mouse?0:(dy<-STICK_THRESHOLD?STICK_UP:0)|(dy>STICK_THRESHOLD?STICK_DOWN:0)|
                        (dx<-STICK_THRESHOLD?STICK_LEFT:0)|(dx>STICK_THRESHOLD?STICK_RIGHT:0);
-        if(!rstick_mouse) stick|=(rdy<-STICK_THRESHOLD?RSTICK_UP:0)|(rdy>STICK_THRESHOLD?RSTICK_DOWN:0)|
+        if(!rs_mouse) stick|=(rdy<-STICK_THRESHOLD?RSTICK_UP:0)|(rdy>STICK_THRESHOLD?RSTICK_DOWN:0)|
                                  (rx<-STICK_THRESHOLD?RSTICK_LEFT:0)|(rx>STICK_THRESHOLD?RSTICK_RIGHT:0);
         for(unsigned i=0;i<profile_count;i++) {
             uint32_t now=stick&profile_keys[i].stick,before=stick_keys_down&profile_keys[i].stick;
@@ -588,7 +600,7 @@ static int poll_controller(unsigned reads,uint32_t *previous,int *moved)
     /* W248: a profile's right stick as mouse look, in game mode too (VC reads the pad through DirectInput and
      * turns its camera with the mouse): relative motion, quadratic past the dead zone up to rstick_speed pixels
      * a second at full tilt; the remainder carries to the next read. Off with the overlay's Mouse off. */
-    if(rstick_mouse && !mouse_off) {
+    if(rs_mouse && !mouse_off) {
         int axes[2]={(int)data.rightStick.x-128,ry};
         double *carry[2]={&rstick_fx,&rstick_fy},range=128.0-rstick_deadzone;
         int delta[2];
@@ -605,7 +617,7 @@ static int poll_controller(unsigned reads,uint32_t *previous,int *moved)
             push_relative(delta[0],delta[1],"rstick");changed=1;
         }
     } else rstick_fx=rstick_fy=0;
-    if(!game_mode && !profile_active && !mouse_off && !rstick_mouse && abs(ry)>DEADZONE) {
+    if(!game_mode && !profile_active && !mouse_off && !rs_mouse && abs(ry)>DEADZONE) {
         scroll+=-(double)ry*abs(ry)/160.0;
         while(scroll>=120) {push_wheel(120,"pad");scroll-=120;changed=1;}
         while(scroll<=-120) {push_wheel(-120,"pad");scroll+=120;changed=1;}
@@ -614,8 +626,9 @@ static int poll_controller(unsigned reads,uint32_t *previous,int *moved)
         uint32_t now=data.buttons&pad_map[i].button,before=*previous&pad_map[i].button;
         if(now!=before && !game_mode && !profile_active && !(mouse_off && pad_map[i].type==3)) {push(pad_map[i].type,pad_map[i].code,now!=0,"pad");changed=1;}
     }
-    /* W181: a profile's button keys instead */
-    for(unsigned i=0;profile_active && !game_mode && i<profile_count;i++) {
+    /* W181: a profile's button keys instead. 05.23: in game mode too (GTA III reads XInput, and OPTIONS = escape did
+     * nothing there); games read those buttons released (pw_pad_hide_buttons above) */
+    for(unsigned i=0;profile_active && i<profile_count;i++) {
         uint32_t now=data.buttons&profile_keys[i].button,before=*previous&profile_keys[i].button;
         if(profile_keys[i].button && now!=before && profile_key(profile_keys[i].vk,now!=0)) changed=1;
     }

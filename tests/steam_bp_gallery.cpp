@@ -76,7 +76,7 @@ static GameView game_installed() {
   g.cover = cover(220, "Half-Life 2", true, "E:", -1, false, true);
   g.state = kInstalled;
   g.status = "INSTALLED ON E: USB 1  \xc2\xb7  CROSS TO PLAY";
-  g.buttons = {"PLAY", "VERIFY & UPDATE", "MOVE", "LANGUAGE", "UNINSTALL"};
+  g.buttons = {"PLAY", "VERIFY & UPDATE", "MOVE", "LANGUAGE"};
   g.facts = {{"SIZE", "6.2 GB"}, {"LOCATION", "E:\\Steam Games\\220"}, {"STARTS", "hl2.exe \xc2\xb7 32-bit"},
              {"LANGUAGE", "English"}, {"STEAM API EMULATOR", "On  \xc2\xb7  TRIANGLE TURNS IT OFF"}};
   g.chip = "USB 1";
@@ -167,7 +167,7 @@ int main(int argc, char** argv) {
     GameView r = game_installed();
     r.state = kRunning;
     r.status = "RUNNING  \xc2\xb7  STARTED FROM STEAM";
-    r.buttons = {"RESUME GAME", "VERIFY & UPDATE", "MOVE", "UNINSTALL"};
+    r.buttons = {"RESUME GAME", "VERIFY & UPDATE", "MOVE"};
     r.disabled = {false, true, true, true};
     r.note = "Close the game before verifying, moving or uninstalling it.";
     r.hints = {{kCross, "", "RESUME GAME"}, {kCircle, "", "BACK"}};

@@ -105,6 +105,17 @@ static volatile int pw_server_kind, pw_server_unix_fd, pw_server_event;
 static void *volatile pw_server_func;
 
 extern volatile int pw_request_stage, pw_request_fd;   /* request.c, PoP D.7 */
+/* 05.24 (The Lost Forest "stuck ... req=29", Age of Empires II "req=8"; tools/build-wine-delete-server.py): rstage
+ * 3 | req << 8 while a request's handler runs, 4 while its reply is written, 5 | sig << 8 while a thread is
+ * signalled, with that thread's id as pw_request_detail */
+extern volatile int pw_request_detail;
+extern int pw_trace_enabled( void );
+#include <sys/ioctl.h>
+#ifndef FIONREAD
+#define FIONREAD 0x4004667f    /* FreeBSD sys/filio.h */
+#endif
+#define PW_FIONWRITE 0x40046677   /* FreeBSD sys/filio.h: bytes in the send queue */
+#define PW_FIONSPACE 0x40046676   /* FreeBSD sys/filio.h: free space in the send queue */
 
 static void *pw_server_watch( void *arg )
 {
@@ -114,7 +125,8 @@ static void *pw_server_watch( void *arg )
     {
         unsigned int step;
         char text[256];
-        int len = 0;
+        int len = 0, detail_len = 0;
+        char detail[160];
 
         sleep( 1 );
         step = pw_server_step;
@@ -130,6 +142,20 @@ static void *pw_server_watch( void *arg )
                                 pw_server_unix_fd,
                                 pw_server_event, client ? client->id : 0,
                                 client ? (int)client->req.request_header.req : -1, pw_request_stage, pw_request_fd );
+                if (pw_trace_enabled())  /* 05.24: traces only (platform/ps4/pw_trace.h) */
+                {
+                    int fd = pw_request_fd, in = -1, out = -1, space = -1;
+
+                    if (fd >= 0)
+                    {
+                        ioctl( fd, FIONREAD, &in );
+                        ioctl( fd, PW_FIONWRITE, &out );
+                        ioctl( fd, PW_FIONSPACE, &space );
+                    }
+                    detail_len = snprintf( detail, sizeof(detail),
+                                           "PWSERVER stuck_detail stage=%x arg=%d fd=%d unread=%d unsent=%d space=%d\\n",
+                                           pw_request_stage, pw_request_detail, fd, in, out, space );
+                }
             }
         }
         else
@@ -138,6 +164,7 @@ static void *pw_server_watch( void *arg )
             stuck = 0;
         }
         if (len > 0) write( 2, text, len < (int)sizeof(text) ? len : (int)sizeof(text) - 1 );
+        if (detail_len > 0) write( 2, detail, detail_len < (int)sizeof(detail) ? detail_len : (int)sizeof(detail) - 1 );
         seen = step;
     }
     return arg;
@@ -197,8 +224,8 @@ static inline void fd_poll_event( struct fd *fd, int event )
 ''',
      '''    main_loop_epoll();
     /* fall through to normal poll loop */
-#if defined(__ORBIS__) && defined(USE_EPOLL)
-    fprintf( stderr, "PWSERVER poll_loop epoll_fd=%d\\n", epoll_fd );  /* OrbisDesk W202 */
+#if defined(__ORBIS__)
+    fprintf( stderr, "PWSERVER poll_loop kqueue_fd=%d\\n", kqueue_fd );  /* OrbisDesk W202, 05.10 */
 #endif
 '''),
     # W268 (W266: NFS Underground 2 stalled 1-4 s in explorer's world until a pad or key event): server timers that
@@ -291,7 +318,19 @@ static int set_unix_lock( struct fd *fd, file_pos_t start, file_pos_t end, int t
      '''            if (PW_LOCK_FCNTL( fd->unix_fd, F_GETLK, &fl ) != -1)''')):
     if fd_text.count(old)!=1:raise SystemExit('Unexpected context in server/fd.c: '+old[:60])
     fd_text=fd_text.replace(old,new)
-fd_init = '    fd->poll_index = -1;'
+# 05.10 (GTA IV at 10-15 fps, run-0060 of 05.00: NtSetEvent ~120 us per call, the in-process server's main loop
+# "PWSERVER poll_loop epoll_fd=-1"): Linux epoll does not exist on the console, so every server wake was a poll() over
+# the whole descriptor table (257-320 descriptors in that run, one request socket and wait pipe per Windows thread),
+# which the FreeBSD 9 kernel scans and clears in full on each call. The console's libkernel exports kqueue/kevent
+# (the SDK has no <sys/event.h>), so the server waits there: one kevent call returns only ready descriptors.
+# A descriptor kqueue refuses stays on a small poll() next to the kqueue descriptor; any kqueue failure falls back to
+# the old poll loop. /data/orbisdesk/server-kqueue.txt with "0" keeps the old loop (A/B on the same build).
+# With traces or performance summaries on, "PWSERVER loop" reports the main loop's busy share every 5 s.
+from wine_server_kqueue import apply as apply_server_kqueue
+fd_text=apply_server_kqueue(fd_text)
+# Only the two constructors initialize request_retry. A completed image can
+# remove its poll slot later without discarding an existing timeout owner.
+fd_init = '\n    fd->poll_index = -1;'
 if fd_text.count(fd_init) != 2: raise SystemExit('Unexpected fd initializers')
 selected.write_text(fd_text.replace(fd_init, fd_init + '''
 #ifdef __ORBIS__
@@ -406,6 +445,10 @@ DECL_HANDLER(new_thread)
 #endif''')):
     if thread_text.count(old)!=1:raise SystemExit('Unexpected context in server/thread.c: '+old[:60])
     thread_text=thread_text.replace(old,new)
+# 05.12: check_wait under the in-process device lock; the device and alert ids through the mailbox, only for
+# clients in this process (tools/wine_inproc_sync.py)
+import wine_inproc_sync
+thread_text=wine_inproc_sync.server_thread(thread_text)
 thread_selected=work/'thread.c';thread_selected.write_text(thread_text);thread_obj=work/'thread.o'
 thread_command=[str(thread_selected) if arg==str(thread_source) else str(thread_obj) if arg==str(ROOT/'build/wine-server/thread.o') else arg
                 for arg in thread_entry['command']]
@@ -485,8 +528,18 @@ for old,new in (
         /* 04.52: SIGQUIT is now thread-directed through the proven raw signal
          * entry, never the W064 process-wide kill fallback. Without that entry
          * preserve the failure; the guest must retain its code mappings. */
+        extern volatile int pw_request_stage, pw_request_detail;   /* request.c; 05.24 */
         if (sig == SIGUSR1 || (sig == SIGQUIT && pw_wine_thread_quit_ready()))
+        {
+            int stage = pw_request_stage, detail = pw_request_detail;
+
+            /* 05.24: rstage 5 | sig << 8 and the target thread's id while the signal is sent (pw_server_watch) */
+            pw_request_stage = 5 | (sig << 8);
+            pw_request_detail = thread->id;
             ret = pw_wine_thread_kill( thread->unix_pid, thread->unix_tid, sig );
+            pw_request_stage = stage;
+            pw_request_detail = detail;
+        }
         else
         {
             fprintf( stderr, "PWBOOT thread_signal unavailable thread=%04x sig=%d\\n", thread->id, sig );
@@ -548,6 +601,7 @@ for old,new in (
  * launcher in a separate process): where a request read stands, reported by pw_server_watch (fd.c). 1 = poll,
  * 2 | revents << 8 = read after poll answered, 0 = not reading */
 volatile int pw_request_stage, pw_request_fd;
+volatile int pw_request_detail;   /* 05.24: the signalled thread's id, for pw_server_watch's traced detail */
 #include <sys/ioctl.h>
 #ifndef FIONREAD
 #define FIONREAD 0x4004667f   /* FreeBSD sys/filio.h, _IOR('f', 127, int); the SDK headers have Linux's only */
@@ -624,7 +678,166 @@ void read_request( struct thread *thread )
      '''REQUEST_READ( thread,
                             (char *)thread->req_data + thread->req.request_header.request_size
                               - thread->req_toread,
-                            thread->req_toread, 0 )''')):
+                            thread->req_toread, 0 )'''),
+    # 05.24 (The Lost Forest, W303 run-0007, run-0008 on 04.44 and run-0019 on 05.22, "stuck ... req=29" = select;
+    # Age of Empires II closed by the overlay, performance-05.23 run-0021, "stuck ... req=8" = terminate_thread: the
+    # whole title froze with "PWSERVER stuck_s=20.. kind=fd func=thread_poll_event rstage=0", and the overlay's renderer
+    # question went unanswered, "renderer no responde"). Both requests can signal another thread (send_thread_signal:
+    # SIGUSR1 to suspend, SIGQUIT to end), which takes the native thread table's lock; platform/ps4/pw_wine_threads.c
+    # now keeps those signals out of a thread that holds it. Here: rstage says where a request stands (3 | req << 8 in
+    # its handler, 4 writing its reply, 5 | sig << 8 signalling a thread, its id as the traced "arg"), and with traces
+    # the watchdog adds the descriptor's queues ("PWSERVER stuck_detail"). Reply writes also never block now (D.7 above:
+    # the server relies on non-blocking descriptors, which a separate process's do not guarantee): only what poll() and
+    # FIONSPACE say the descriptor takes now; the rest waits for POLLOUT through write_reply, as Wine already does for a
+    # reply's data.
+    ('''/* write the remaining part of the reply */
+void write_reply( struct thread *thread )
+{
+    int ret;
+
+    if ((ret = write( get_unix_fd( thread->reply_fd ),
+                      (char *)thread->reply_data + thread->reply_size - thread->reply_towrite,
+                      thread->reply_towrite )) >= 0)''',
+     '''#ifdef __ORBIS__
+/* OrbisDesk 05.24: a reply write that never blocks the server (tools/build-wine-delete-server.py) */
+#include <sys/uio.h>
+#include <sys/ioctl.h>
+#define PW_FIONSPACE 0x40046676   /* FreeBSD sys/filio.h, _IOR('f', 118, int): free space in the send queue */
+extern volatile int pw_request_stage, pw_request_fd, pw_request_detail;   /* defined with read_request below */
+/* writes no more than the descriptor can take now: nothing (EWOULDBLOCK) unless poll() says it can take data, and
+ * no more than FIONSPACE says is free, so a write on a blocking descriptor returns at once (count is 1 or 2) */
+static ssize_t pw_reply_write( int fd, struct iovec *vec, int count )
+{
+    struct pollfd pfd = { fd, POLLOUT, 0 };
+    struct iovec capped[2];
+    size_t total = 0, left;
+    int space = -1, i, n = 0;
+
+    if (poll( &pfd, 1, 0 ) <= 0 || !(pfd.revents & (POLLOUT | POLLHUP | POLLERR)))
+    {
+        errno = EWOULDBLOCK;
+        return -1;
+    }
+    if (pfd.revents & (POLLHUP | POLLERR)) return writev( fd, vec, count );  /* EPIPE: the client is gone */
+    for (i = 0; i < count; i++) total += vec[i].iov_len;
+    if (!ioctl( fd, PW_FIONSPACE, &space ) && space >= 0 && (size_t)space < total)
+    {
+        if (!space)
+        {
+            errno = EWOULDBLOCK;
+            return -1;
+        }
+        for (i = 0, left = space; i < count && left; i++)
+        {
+            capped[n] = vec[i];
+            if (capped[n].iov_len > left) capped[n].iov_len = left;
+            left -= capped[n++].iov_len;
+        }
+        return writev( fd, capped, n );
+    }
+    return writev( fd, vec, count );
+}
+static ssize_t pw_reply_write1( int fd, void *data, size_t size )
+{
+    struct iovec vec = { data, size };
+    return pw_reply_write( fd, &vec, 1 );
+}
+#define REPLY_WRITE(fd, data, size) pw_reply_write1( fd, data, size )
+#else
+#define REPLY_WRITE(fd, data, size) write( fd, data, size )
+#endif
+
+/* write the remaining part of the reply */
+void write_reply( struct thread *thread )
+{
+    int ret;
+
+    if ((ret = REPLY_WRITE( get_unix_fd( thread->reply_fd ),
+                      (char *)thread->reply_data + thread->reply_size - thread->reply_towrite,
+                      thread->reply_towrite )) >= 0)'''),
+    ('''/* send a reply to the current thread */
+static void send_reply( union generic_reply *reply )
+{
+    int ret;
+
+    if (!current->reply_size)''',
+     '''/* send a reply to the current thread */
+static void send_reply( union generic_reply *reply )
+{
+    int ret;
+
+#ifdef __ORBIS__
+    {
+        /* OrbisDesk 05.24: the reply goes out without blocking; what does not fit waits for POLLOUT */
+        struct iovec vec[2] = { { reply, sizeof(*reply) }, { current->reply_data, current->reply_size } };
+        size_t total = sizeof(*reply) + current->reply_size, sent;
+        ssize_t wrote;
+        char *rest;
+
+        pw_request_fd = get_unix_fd( current->reply_fd );
+        pw_request_stage = 4;
+        wrote = pw_reply_write( pw_request_fd, vec, current->reply_size ? 2 : 1 );
+        pw_request_stage = 0;
+        if (wrote < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) wrote = 0;
+        if (wrote < 0)
+        {
+            if (errno == EPIPE) kill_thread( current, 0 );  /* normal death */
+            else fatal_protocol_error( current, "reply write: %s\\n", strerror( errno ));
+            return;
+        }
+        sent = wrote;
+        if (sent == total)
+        {
+            free( current->reply_data );
+            current->reply_data = NULL;
+            return;
+        }
+        if (!(rest = malloc( total - sent )))
+        {
+            fatal_protocol_error( current, "reply write: out of memory\\n" );
+            return;
+        }
+        if (sent < sizeof(*reply))
+        {
+            memcpy( rest, (char *)reply + sent, sizeof(*reply) - sent );
+            if (current->reply_size)
+                memcpy( rest + sizeof(*reply) - sent, current->reply_data, current->reply_size );
+        }
+        else memcpy( rest, (char *)current->reply_data + (sent - sizeof(*reply)), total - sent );
+        {
+            static unsigned int deferred;
+            extern int pw_trace_enabled( void );
+
+            if (pw_trace_enabled() && (++deferred <= 16 || !(deferred % 256)))
+                fprintf( stderr, "PWSERVER reply_deferred client=%04x req=%d sent=%u total=%u n=%u\\n", current->id,
+                         (int)current->req.request_header.req, (unsigned int)sent, (unsigned int)total, deferred );
+        }
+        free( current->reply_data );
+        current->reply_data = rest;
+        current->reply_size = current->reply_towrite = total - sent;
+        set_fd_events( current->reply_fd, POLLOUT );
+        if (current->reply_fd != current->request_fd)  /* OrbisDesk 04.25: one socket */
+            set_fd_events( current->request_fd, 0 );
+        return;
+    }
+#endif
+    if (!current->reply_size)'''),
+    ('''    if (req < REQ_NB_REQUESTS)
+        req_handlers[req]( &current->req, &reply );
+    else
+        set_error( STATUS_NOT_IMPLEMENTED );
+''','''#ifdef __ORBIS__
+    pw_request_stage = 3 | ((int)req << 8);   /* OrbisDesk 05.24: in the handler, for pw_server_watch */
+    pw_request_detail = 0;
+#endif
+    if (req < REQ_NB_REQUESTS)
+        req_handlers[req]( &current->req, &reply );
+    else
+        set_error( STATUS_NOT_IMPLEMENTED );
+#ifdef __ORBIS__
+    pw_request_stage = 0;
+#endif
+''')):
     if request_text.count(old)!=1:raise SystemExit('Unexpected context in server/request.c: '+old[:60])
     request_text=request_text.replace(old,new)
 if '#include <poll.h>' not in request_text:
@@ -636,6 +849,21 @@ request_command=[str(request_selected) if arg==str(request_source) else str(requ
 if str(request_obj) not in request_command or str(request_selected) not in request_command:raise SystemExit('request.o recipe changed')
 with (work/'request-compile.log').open('w') as log:
     subprocess.run(request_command,cwd=ROOT/'.deps/wine/ps4-unix',stdout=log,stderr=subprocess.STDOUT,check=True)
+diag_units={}
+# 05.12: inproc syncs that the server can wait on, and event/mutex/semaphore requests that accept them
+# (separate processes and mixed waits keep working; tools/wine_inproc_sync.py)
+for name,patch in wine_inproc_sync.SERVER_UNITS:
+    diag_entry=next(e for e in base['results'] if e['unit']==name)
+    diag_source=ROOT/'.deps/wine/source/server'/(name+'.c')
+    if sha(diag_source)!=diag_entry['source_sha256']:raise SystemExit('Server '+name+' source changed from proven input')
+    diag_selected=work/(name+'.c');diag_selected.write_text(patch(diag_source.read_text()));diag_obj=work/(name+'.o')
+    diag_command=[str(diag_selected) if arg==str(diag_source) else str(diag_obj) if arg==str(ROOT/'build/wine-server'/(name+'.o')) else arg
+                  for arg in diag_entry['command']]
+    if str(diag_obj) not in diag_command or str(diag_selected) not in diag_command:raise SystemExit(name+'.o recipe changed')
+    with (work/(name+'-compile.log')).open('w') as log:
+        subprocess.run(diag_command,cwd=ROOT/'.deps/wine/ps4-unix',stdout=log,stderr=subprocess.STDOUT,check=True)
+    diag_units[name]={'obj':diag_obj,'original_source_sha256':sha(diag_source),'source_sha256':sha(diag_selected),
+                      'object_sha256':sha(diag_obj),'command':diag_command}
 units=[]
 for unit in base['results']:
     original=ROOT/'build/wine-server'/(unit['unit']+'.o')
@@ -643,7 +871,8 @@ for unit in base['results']:
     units.append(obj if unit['unit']=='fd' else sock_obj if unit['unit']=='sock' else
                  thread_obj if unit['unit']=='thread' else registry_obj if unit['unit']=='registry' else
                  ptrace_obj if unit['unit']=='ptrace' else process_obj if unit['unit']=='process' else
-                 request_obj if unit['unit']=='request' else original)
+                 request_obj if unit['unit']=='request' else
+                 diag_units[unit['unit']]['obj'] if unit['unit'] in diag_units else original)
 combined=work/'combined.o'
 subprocess.run(['ld.lld','-r','-o',str(combined),*map(str,units)],check=True)
 mapping=ROOT/'build/wine-server/namespace.txt'
@@ -662,4 +891,6 @@ report={'wine_commit':base['wine_commit'],'original_source_sha256':sha(source),'
                   'object_sha256':sha(ptrace_obj),'command':ptrace_command},
         'request':{'original_source_sha256':sha(request_source),'source_sha256':sha(request_selected),
                    'object_sha256':sha(request_obj),'command':request_command}}
+for name,info in diag_units.items():  # 'diag_' prefix: report['object'] is inprocess.o's path (build-wine-hardware.py)
+    report['diag_'+name]={k:v for k,v in info.items() if k!='obj'}
 (work/'report.json').write_text(json.dumps(report,indent=2)+'\n');print(json.dumps(report))

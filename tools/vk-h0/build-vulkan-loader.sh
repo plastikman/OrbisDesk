@@ -17,6 +17,8 @@ mkdir -p $H/src && cd $H/src
 [ -d Vulkan-Headers ] || git clone -q --depth 1 -b $TAG https://github.com/KhronosGroup/Vulkan-Headers.git
 [ -d Vulkan-Loader ] || git clone -q --depth 1 -b $TAG https://github.com/KhronosGroup/Vulkan-Loader.git
 git -C Vulkan-Headers log -1 --format="headers %H"; git -C Vulkan-Loader log -1 --format="loader %H"
+# alpha-4: a winevulkan instance the loader did not create (vkd3d-proton) is answered by winevulkan, not abort()
+python3 ${ORBISDESK_ROOT}/tools/vk-h0/patch-vulkan-loader-foreign-instance.py Vulkan-Loader/loader/trampoline.c
 cmake -G Ninja -S Vulkan-Headers -B $H/build/vk-headers -DCMAKE_INSTALL_PREFIX=$H/vk-headers >/dev/null && ninja -C $H/build/vk-headers install >/dev/null
 cat > $H/build/mingw-toolchain.cmake <<TC
 set(CMAKE_SYSTEM_NAME Windows)

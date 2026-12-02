@@ -11,7 +11,218 @@
  
  #include <assert.h>
  #include <errno.h>
-@@ -3398,9 +3402,15 @@
+@@ -60,7 +64,10 @@
+ #ifdef HAVE_KQUEUE
+ # include <sys/event.h>
+ #endif
+-#ifdef HAVE_LINUX_NTSYNC_H
++#ifdef __ORBIS__
++/* OrbisDesk: in-process device (tools/wine_inproc_sync.py) */
++# include "pw_ntsync.h"
++#elif defined(HAVE_LINUX_NTSYNC_H)
+ # include <linux/ntsync.h>
+ #endif
+ 
+@@ -68,6 +75,9 @@
+ #include "windef.h"
+ #include "winternl.h"
+ #include "ddk/wdm.h"
++#ifdef __ORBIS__
++#include "pw_ntsync.inc.c"
++#endif
+ #include "wine/server.h"
+ #include "wine/debug.h"
+ #include "unix_private.h"
+@@ -312,8 +322,9 @@
+ 
+ static NTSTATUS linux_release_semaphore_obj( int obj, ULONG count, ULONG *prev_count )
+ {
+-    if (ioctl( obj, NTSYNC_IOC_SEM_RELEASE, &count ) < 0)
+-    {
++    if (pw_ntsync_ioctl_client( obj, NTSYNC_IOC_SEM_RELEASE, &count ) < 0)
++    {
++        if (errno == ENOSYS) return STATUS_NOT_IMPLEMENTED;
+         if (errno == EOVERFLOW) return STATUS_SEMAPHORE_LIMIT_EXCEEDED;
+         return errno_to_status( errno );
+     }
+@@ -324,7 +335,7 @@
+ static NTSTATUS linux_query_semaphore_obj( int obj, SEMAPHORE_BASIC_INFORMATION *info )
+ {
+     struct ntsync_sem_args args = {0};
+-    if (ioctl( obj, NTSYNC_IOC_SEM_READ, &args ) < 0) return errno_to_status( errno );
++    if (pw_ntsync_ioctl_client( obj, NTSYNC_IOC_SEM_READ, &args ) < 0) return errno_to_status( errno );
+     info->CurrentCount = args.count;
+     info->MaximumCount = args.max;
+     return STATUS_SUCCESS;
+@@ -333,7 +344,8 @@
+ static NTSTATUS linux_set_event_obj( int obj, LONG *prev_state )
+ {
+     __u32 prev;
+-    if (ioctl( obj, NTSYNC_IOC_EVENT_SET, &prev ) < 0) return errno_to_status( errno );
++    if (pw_ntsync_ioctl_client( obj, NTSYNC_IOC_EVENT_SET, &prev ) < 0)
++        return errno == ENOSYS ? STATUS_NOT_IMPLEMENTED : errno_to_status( errno );
+     if (prev_state) *prev_state = prev;
+     return STATUS_SUCCESS;
+ }
+@@ -341,7 +353,7 @@
+ static NTSTATUS linux_reset_event_obj( int obj, LONG *prev_state )
+ {
+     __u32 prev;
+-    if (ioctl( obj, NTSYNC_IOC_EVENT_RESET, &prev ) < 0) return errno_to_status( errno );
++    if (pw_ntsync_ioctl_client( obj, NTSYNC_IOC_EVENT_RESET, &prev ) < 0) return errno_to_status( errno );
+     if (prev_state) *prev_state = prev;
+     return STATUS_SUCCESS;
+ }
+@@ -349,7 +361,8 @@
+ static NTSTATUS linux_pulse_event_obj( int obj, LONG *prev_state )
+ {
+     __u32 prev;
+-    if (ioctl( obj, NTSYNC_IOC_EVENT_PULSE, &prev ) < 0) return errno_to_status( errno );
++    if (pw_ntsync_ioctl_client( obj, NTSYNC_IOC_EVENT_PULSE, &prev ) < 0)
++        return errno == ENOSYS ? STATUS_NOT_IMPLEMENTED : errno_to_status( errno );
+     if (prev_state) *prev_state = prev;
+     return STATUS_SUCCESS;
+ }
+@@ -357,7 +370,7 @@
+ static NTSTATUS linux_query_event_obj( int obj, EVENT_BASIC_INFORMATION *info )
+ {
+     struct ntsync_event_args args = {0};
+-    if (ioctl( obj, NTSYNC_IOC_EVENT_READ, &args ) < 0) return errno_to_status( errno );
++    if (pw_ntsync_ioctl_client( obj, NTSYNC_IOC_EVENT_READ, &args ) < 0) return errno_to_status( errno );
+     info->EventType = args.manual ? NotificationEvent : SynchronizationEvent;
+     info->EventState = args.signaled;
+     return STATUS_SUCCESS;
+@@ -366,8 +379,9 @@
+ static NTSTATUS linux_release_mutex_obj( int obj, LONG *prev_count )
+ {
+     struct ntsync_mutex_args args = {.owner = GetCurrentThreadId()};
+-    if (ioctl( obj, NTSYNC_IOC_MUTEX_UNLOCK, &args ) < 0)
+-    {
++    if (pw_ntsync_ioctl_client( obj, NTSYNC_IOC_MUTEX_UNLOCK, &args ) < 0)
++    {
++        if (errno == ENOSYS) return STATUS_NOT_IMPLEMENTED;
+         if (errno == EOVERFLOW) return STATUS_MUTANT_LIMIT_EXCEEDED;
+         if (errno == EPERM) return STATUS_MUTANT_NOT_OWNED;
+         return errno_to_status( errno );
+@@ -379,7 +393,7 @@
+ static NTSTATUS linux_query_mutex_obj( int obj, MUTANT_BASIC_INFORMATION *info )
+ {
+     struct ntsync_mutex_args args = {0};
+-    if (ioctl( obj, NTSYNC_IOC_MUTEX_READ, &args ) < 0)
++    if (pw_ntsync_ioctl_client( obj, NTSYNC_IOC_MUTEX_READ, &args ) < 0)
+     {
+         if (errno == EOWNERDEAD)
+         {
+@@ -410,7 +424,7 @@
+     }
+     else if (timeout->QuadPart <= 0)
+     {
+-        clock_gettime( CLOCK_MONOTONIC, &now );
++        clock_gettime( PW_NTSYNC_CLOCK, &now );
+         args.timeout = ((ULONGLONG)now.tv_sec * NSECPERSEC) + now.tv_nsec + (-timeout->QuadPart * 100);
+     }
+     else
+@@ -428,7 +442,7 @@
+     if (type != WaitAll || count == 1) request = NTSYNC_IOC_WAIT_ANY;
+     else request = NTSYNC_IOC_WAIT_ALL;
+ 
+-    do { ret = ioctl( device, request, &args ); }
++    do { ret = pw_ntsync_ioctl_client( device, request, &args ); }
+     while (ret < 0 && errno == EINTR);
+ 
+     if (!ret)
+@@ -634,7 +648,7 @@
+     LONG ref = InterlockedDecrement( &sync->refcount );
+ 
+     assert( ref >= 0 );
+-    if (!ref) close( fd );
++    if (!ref) pw_ntsync_close( fd );
+ }
+ 
+ static struct inproc_sync *get_cached_inproc_sync( HANDLE handle )
+@@ -675,7 +689,8 @@
+         {
+             obj_handle_t fd_handle;
+             sync->refcount = 1;
+-            sync->fd = wine_server_receive_fd( &fd_handle );
++            sync->fd = pw_ntsync_mailbox_take( GetCurrentThreadId() );
++            fd_handle = wine_server_obj_handle( handle );
+             assert( wine_server_ptr_handle(fd_handle) == handle );
+             sync->access = reply->access;
+             sync->type = reply->type;
+@@ -689,8 +704,9 @@
+ 
+ /* returns a pointer to a cache entry; if the object could not be cached,
+  * returns "cache" instead, which should be allocated on stack */
+-static NTSTATUS get_inproc_sync( HANDLE handle, enum inproc_sync_type desired_type, ACCESS_MASK desired_access,
+-                                 struct inproc_sync *stack, struct inproc_sync **out )
++static NTSTATUS get_inproc_sync_unstaged( HANDLE handle, enum inproc_sync_type desired_type,
++                                          ACCESS_MASK desired_access, struct inproc_sync *stack,
++                                          struct inproc_sync **out )
+ {
+     struct inproc_sync *sync;
+     sigset_t sigset;
+@@ -737,6 +753,18 @@
+     return STATUS_SUCCESS;
+ }
+ 
++/* 05.15: the lookup stage (tools/wine_inproc_sync.py) */
++static NTSTATUS get_inproc_sync( HANDLE handle, enum inproc_sync_type desired_type, ACCESS_MASK desired_access,
++                                 struct inproc_sync *stack, struct inproc_sync **out )
++{
++    NTSTATUS ret;
++
++    pw_ntsync_stage( GetCurrentThreadId(), PW_STAGE_LOOKUP, wine_server_obj_handle( handle ), 0 );
++    ret = get_inproc_sync_unstaged( handle, desired_type, desired_access, stack, out );
++    pw_ntsync_stage( GetCurrentThreadId(), PW_STAGE_NONE, wine_server_obj_handle( handle ), 0 );
++    return ret;
++}
++
+ extern NTSTATUS check_signal_access( struct inproc_sync *sync )
+ {
+     switch (sync->type)
+@@ -884,7 +912,8 @@
+         {
+             if (!server_call_unlocked( req ))
+             {
+-                data->alert_fd = fd = wine_server_receive_fd( &token );
++                data->alert_fd = fd = pw_ntsync_mailbox_take( GetCurrentThreadId() );
++                token = reply->handle;
+                 assert( token == reply->handle );
+             }
+         }
+@@ -917,8 +946,10 @@
+         objs[i] = syncs[i]->fd;
+     }
+ 
++    pw_ntsync_stage( GetCurrentThreadId(), PW_STAGE_DEVICE_WAIT, wine_server_obj_handle( handles[0] ), (timeout ? timeout->QuadPart : TIMEOUT_INFINITE) );
+     if (alertable) alert_fd = get_inproc_alert_fd();
+     ret = linux_wait_objs( inproc_device_fd, count, objs, type, alert_fd, timeout );
++    pw_ntsync_stage( GetCurrentThreadId(), PW_STAGE_NONE, wine_server_obj_handle( handles[0] ), 0 );
+ 
+     while (count--) release_inproc_sync( syncs[count] );
+     return ret;
+@@ -2332,7 +2363,9 @@
+     if (alertable) flags |= SELECT_ALERTABLE;
+     select_op.wait.op = type == WaitAll ? SELECT_WAIT_ALL : SELECT_WAIT;
+     for (i = 0; i < count; i++) select_op.wait.handles[i] = wine_server_obj_handle( handles[i] );
++    pw_ntsync_stage( GetCurrentThreadId(), PW_STAGE_SERVER_WAIT, wine_server_obj_handle( handles[0] ), (timeout ? timeout->QuadPart : TIMEOUT_INFINITE) );
+     ret = server_wait( &select_op, offsetof( union select_op, wait.handles[count] ), flags, timeout );
++    pw_ntsync_stage( GetCurrentThreadId(), PW_STAGE_NONE, wine_server_obj_handle( handles[0] ), 0 );
+     TRACE( "-> %#x\n", ret );
+     return ret;
+ }
+@@ -2358,7 +2391,9 @@
+     if (alertable) flags |= SELECT_ALERTABLE;
+     select_op.wait.op = SELECT_WAIT;
+     select_op.wait.handles[0] = wine_server_obj_handle( handle );
++    pw_ntsync_stage( GetCurrentThreadId(), PW_STAGE_SERVER_WAIT, wine_server_obj_handle( handle ), (timeout ? timeout->QuadPart : TIMEOUT_INFINITE) );
+     ret = server_wait( &select_op, offsetof( union select_op, wait.handles[1] ), flags, timeout );
++    pw_ntsync_stage( GetCurrentThreadId(), PW_STAGE_NONE, wine_server_obj_handle( handle ), 0 );
+     TRACE( "-> %#x\n", ret );
+     return ret;
+ }
+@@ -3398,9 +3433,15 @@
  }
  
  
@@ -28,7 +239,7 @@
      LONG futex;
  #elif defined(HAVE_KQUEUE)
      int kq;
-@@ -3424,7 +3434,7 @@
+@@ -3424,7 +3465,7 @@
      unsigned int block_idx;
  
      handle_to_index( tid, &block_idx );
@@ -37,7 +248,7 @@
  }
  
  static union tid_alert_entry *get_tid_alert_entry( HANDLE tid )
-@@ -3432,7 +3442,7 @@
+@@ -3432,7 +3473,7 @@
      unsigned int block_idx, idx = handle_to_index( tid, &block_idx );
      union tid_alert_entry *entry;
  
@@ -46,7 +257,7 @@
      {
          FIXME( "tid %p is too high\n", tid );
          return NULL;
-@@ -3449,7 +3459,20 @@
+@@ -3449,7 +3490,20 @@
  
      entry = &tid_alert_blocks[block_idx][idx % TID_ALERT_BLOCK_SIZE];
  
@@ -68,7 +279,7 @@
      return entry;
  #elif defined(HAVE_KQUEUE)
      if (!entry->kq)
-@@ -3527,7 +3550,11 @@
+@@ -3527,7 +3581,11 @@
  
      if (!entry) return STATUS_INVALID_CID;
  
@@ -81,7 +292,7 @@
      {
          LONG *futex = &entry->futex;
          if (!InterlockedExchange( futex, 1 ))
-@@ -3589,7 +3616,14 @@
+@@ -3589,7 +3647,14 @@
  
      if (!entry) return STATUS_INVALID_CID;
  
@@ -108,7 +319,26 @@
  #include <sys/thr.h>
  #endif
  
-@@ -2134,7 +2134,7 @@
+@@ -1116,7 +1116,18 @@
+ static DECLSPEC_NORETURN void pthread_exit_wrapper( int status )
+ {
+     struct thread_data *data = get_thread_data();
++#ifdef __ORBIS__
++    {
++        extern int pw_ntsync_is_id( int fd ), pw_ntsync_close( int id );  /* tools/wine_inproc_sync.py */
++        extern void pw_ntsync_thread_exit( unsigned int tid );
++        /* 05.17: ended inside a device wait or request (quit_handler, abort_thread): take it out */
++        pw_ntsync_thread_exit( HandleToULong( NtCurrentTeb()->ClientId.UniqueThread ) );
++        if (pw_ntsync_is_id( data->alert_fd )) pw_ntsync_close( data->alert_fd );
++        else close( data->alert_fd );
++    }
++#else
+     close( data->alert_fd );
++#endif
+     close( data->wait_fd[0] );
+     close( data->wait_fd[1] );
+     close( data->reply_fd );
+@@ -2134,7 +2145,7 @@
      len = ntdll_wcstoumbs( name->Buffer, name->Length / sizeof(WCHAR), nameA, sizeof(nameA) - 1, FALSE );
      nameA[len] = '\0';
      pthread_setname_np( nameA );

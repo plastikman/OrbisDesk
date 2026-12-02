@@ -52,7 +52,26 @@ struct LaunchEntry {
   std::string directory;  // Windows path of the working folder
   std::string language_arguments;
   std::string skipped;    // why there is none: "steamstub", "non-ASCII path", "no usable launch entry"
+  bool chosen = false;    // the user's executable (LaunchOverride), not one of Steam's entries
+  bool chosen_missing = false;  // the user chose one that is gone: Steam's entry is used meanwhile
 };
+
+// The executable the user chose for an installed Steam game on its Big Picture page (2026-11-29: GTA IV's Steam
+// entry is Rockstar's launcher, PlayGTAIV.exe, and the user starts GTAIV.exe), the way a non-Steam game's is
+// edited: the program, the folder it starts in and its launch options. Kept in the game's folder
+// (kLaunchOverrideFile), game-relative with '/' separators, so it moves with the game and outlives restarts, library
+// refreshes and Verify; uninstalling removes it with the folder. ChooseLaunchEntry uses it in place of Steam's entries,
+// so Play, the launch plan (steam-open --play, steam://run), ColdClient and the shortcuts all start it.
+constexpr char kLaunchOverrideFile[] = ".orbisdesk-launch-exe.txt";
+struct LaunchOverride {
+  bool set = false;
+  std::string program;    // game-relative, '/' separators
+  std::string folder;     // game-relative; empty: the program's folder
+  std::string arguments;  // used as they are, Steam's and the language's left out
+};
+LaunchOverride ReadLaunchOverride(const std::string& root);
+// `override.set` false removes the file (Steam's entry again)
+bool WriteLaunchOverride(const std::string& root, const LaunchOverride& override);
 // allow_steamstub: a SteamStub entry is usable too (Big Picture's full emulation, which starts it through
 // gbe_fork's ColdClient loader; the shortcut never does)
 LaunchEntry ChooseLaunchEntry(const std::vector<Launch>& launches, const std::vector<LaunchCheck>& checks,

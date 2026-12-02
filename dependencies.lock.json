@@ -143,6 +143,7 @@
   "recipe_pins": [
     "tools/build-steam-deps.py",
     "tools/stage-dxvk.py",
+    "tools/stage-vkd3d-proton.py",
     "tools/stage-vlc.py",
     "tools/stage-wine-gecko.py",
     "tools/stage-mshtml-hw.py",

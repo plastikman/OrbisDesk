@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Exercise the production pad-profile loader without the PS4 SDK."""
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+source = (root / "native/hw_pad.c").read_text()
+
+
+def declaration(prefix):
+    start = source.index(prefix)
+    return source[start:source.index("};", start) + 2]
+
+
+def function(name):
+    match = re.search(r"^(?:static )?(?:void|uint32_t) " + name + r"\([^;]*?\)\n\{", source, re.M)
+    assert match, name
+    start = match.start()
+    at = source.index("{", start)
+    depth = 1
+    at += 1
+    while depth:
+        depth += (source[at] == "{") - (source[at] == "}")
+        at += 1
+    return source[start:at]
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    directory = Path(tmp)
+    c_directory = str(directory).replace("\\", "\\\\").replace('"', '\\"')
+    pad_buttons = sorted(set(re.findall(r"ORBIS_PAD_BUTTON_\w+", source)))
+    code = r'''#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+enum {VK_BACK=0x08,VK_TAB=0x09,VK_RETURN=0x0d,VK_SHIFT=0x10,VK_CONTROL=0x11,VK_MENU=0x12,
+      VK_ESCAPE=0x1b,VK_SPACE=0x20,VK_LEFT=0x25,VK_UP=0x26,VK_RIGHT=0x27,VK_DOWN=0x28};
+enum {STICK_UP=1,STICK_DOWN=2,STICK_LEFT=4,STICK_RIGHT=8,RSTICK_UP=16,RSTICK_DOWN=32,RSTICK_LEFT=64,RSTICK_RIGHT=128,
+      STICK_THRESHOLD=64,PROFILE_KEYS=32};
+enum {PROFILE_MOUSE_LEFT=0x100,PROFILE_MOUSE_RIGHT,PROFILE_MOUSE_MIDDLE,PROFILE_WHEEL_UP,PROFILE_WHEEL_DOWN,PROFILE_TARGETS};
+struct {uint32_t button,stick,vk;} profile_keys[PROFILE_KEYS];
+unsigned profile_count;
+uint32_t profile_buttons;
+int profile_active,profile_stick_mouse,profile_touchpad,rstick_mouse,rstick_speed=900,rstick_deadzone=24;
+char profile_name[96];
+'''+''.join(f"#define {name} (1u<<{i})\n" for i,name in enumerate(pad_buttons))+declaration('static const struct {const char *name;uint32_t button,stick;} profile_sources[]=')+r'''
+'''+function('profile_vk')+function('pw_hw_pad_profile').replace('"/data/wine-prefix/drive_c/orbis/padmaps/%s.ini"',f'"{c_directory}/%s.ini"')+r'''
+static void reset_profile(void) {
+ memset(profile_keys,0,sizeof(profile_keys));profile_count=0;profile_active=0;profile_stick_mouse=0;
+ profile_touchpad=0;rstick_mouse=0;rstick_speed=900;rstick_deadzone=24;profile_name[0]=0;
+}
+static void write_profile(const char *contents) {
+ FILE *f=fopen("PROFILE_PATH","w");assert(f);fputs(contents,f);fclose(f);
+}
+int main(void) {
+ write_profile("cross = space\n");
+ pw_hw_pad_profile("Z:\\Games\\sample.exe");
+ assert(profile_count==5 && profile_keys[0].vk==VK_SPACE);
+ const uint32_t directions[]={STICK_UP,STICK_DOWN,STICK_LEFT,STICK_RIGHT};
+ const uint32_t wasd[]={'W','S','A','D'};
+ for(unsigned i=0;i<4;i++) assert(profile_keys[i+1].stick==directions[i] && profile_keys[i+1].vk==wasd[i]);
+ assert(profile_active && !profile_stick_mouse && !strcmp(profile_name,"sample.exe"));
+
+ reset_profile();write_profile("cross = space\nstick_up = up\nstick_left = q\n");
+ pw_hw_pad_profile("sample.exe");
+ assert(profile_count==5 && profile_keys[1].stick==STICK_UP && profile_keys[1].vk==VK_UP);
+ assert(profile_keys[2].stick==STICK_LEFT && profile_keys[2].vk=='Q');
+ assert(profile_keys[3].stick==STICK_DOWN && profile_keys[3].vk=='S');
+ assert(profile_keys[4].stick==STICK_RIGHT && profile_keys[4].vk=='D');
+
+ reset_profile();write_profile("cross = space\nstick = mouse\n");
+ pw_hw_pad_profile("sample.exe");
+ assert(profile_count==1 && profile_stick_mouse && profile_active);
+ assert(profile_buttons==ORBIS_PAD_BUTTON_CROSS);
+
+ /* 05.23: the mapped buttons (GTA III's OPTIONS = escape), which games then read released; stick defaults add none */
+ reset_profile();write_profile("options = escape\nl2 = e\nstick_up = up\n");
+ pw_hw_pad_profile("sample.exe");
+ assert(profile_buttons==(ORBIS_PAD_BUTTON_OPTIONS|ORBIS_PAD_BUTTON_L2) && profile_keys[0].vk==VK_ESCAPE);
+ reset_profile();write_profile("rstick = mouse\n");
+ pw_hw_pad_profile("sample.exe");
+ assert(!profile_buttons && !profile_active && rstick_mouse);
+ puts("PASS: production profile loader assigns WASD defaults, honors explicit directions, preserves stick=mouse and lists mapped buttons");
+ return 0;
+}
+'''.replace('PROFILE_PATH',str(directory / 'sample.exe.ini'))
+    c_file = directory / "check.c"
+    c_file.write_text(code)
+    binary = directory / "check"
+    subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", str(c_file), "-o", str(binary)], check=True)
+    subprocess.run([str(binary)], check=True, timeout=10)

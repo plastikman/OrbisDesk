@@ -12,7 +12,7 @@ Every section has a selectable EXE header. Move up from the first item, or up fr
 
 **Add EXE** opens a local on-screen name field: enter a basename such as `hl2.exe`, not a path, and press OPTIONS or Enter. This keyboard sends no keys to the running application. Circle returns to the list; L1/R1 move the caret, Square deletes, L2 toggles Shift and R2 changes symbols.
 
-The editor initially selects the current runtime program, or the latest eligible name when the desktop is in front. Its target stays fixed until another profile is chosen or the menu is reopened, even if a program starts or exits. RUNNING reflects launch/exit tracking, not independent foreground-window detection. History retains 128 names and their known architecture as `profile.<exe>=0|32|64` in `overlay.ini`, separately from 64 preference slots; saved preferences also appear after history eviction. Pre-feature launches need an existing saved overlay preference or manual name entry. Registry-only AppDefaults are not enumerated.
+The editor initially selects the current runtime program, or the latest eligible name when the desktop is in front. Its target stays fixed until another profile is chosen or the menu is reopened, even if a program starts or exits. RUNNING reflects launch/exit tracking, not independent foreground-window detection. Wine's background service and device hosts (`services.exe`, `winedevice.exe`, `plugplay.exe`, `rpcss.exe`, `svchost.exe`, `wineboot.exe`, `winemenubuilder.exe`, `conhost.exe`) are not tracked: a change of CONTROLLER restarts the pad device and starts `services.exe`, which must not take over the game's live settings (ALPHA-4 04.44, GTA III). History retains 128 names and their known architecture as `profile.<exe>=0|32|64` in `overlay.ini`, separately from 64 preference slots; saved preferences also appear after history eviction. Pre-feature launches need an existing saved overlay preference or manual name entry. Registry-only AppDefaults are not enumerated.
 
 FPS, frame generation, stretch, cursor, controller type and key mapping edit the selected EXE. Saves apply immediately only when it owns the runtime's current settings; another profile applies on its next start without changing live settings or input. The footer labels this scope. Renderer always applies on next start, through the existing desktop Wine AppDefaults bridge; a known 64-bit EXE retains the 32-bit-only restriction after restart. An in-flight renderer request prevents switching profiles until completion/timeout and survives the program closing. Failed preference saves retain previous values in memory and on disk. Key mappings are saved atomically.
 
@@ -29,6 +29,8 @@ All GET and SET requests now have a three-second deadline, including a GET no wo
 ### Controller swaps
 
 CONTROLS adds two independent toggles, off by default and saved per selected EXE: **SWAP STICKS** (`swapsticks.<exe>=on`) exchanges both axes of the left/right sticks and L3/R3; **SWAP A/B AND X/Y** (`swapbuttons.<exe>=on`) exchanges Cross/Circle and Square/Triangle. Swapping sticks moves an existing left-stick mouse function to the physical right stick and vice versa, without rewriting the key profile.
+
+**RIGHT STICK MOUSE** (05.22) replaces the session-wide MOUSE toggle. It is off by default and saved per EXE as `rstickmouse.<exe>=on`. When on, the right stick moves the mouse, as relative motion, also in game mode, which overrides the game's use of that stick: XInput, DirectInput and the DualSense report see it centred, while R3 stays a button. Without it, a game that reads XInput (game mode, for example GTA III) gets no stick pointer, and only the touchpad moves the mouse. The touchpad stays a mouse either way. With SWAP STICKS also on, the swap is applied first, so each stick keeps the role it was given: the physical left stick is the mouse and the physical right stick is the game's left stick.
 
 Both use the same live-versus-next-start scope as the other profile settings. Input is remapped once, after the native overlay and Steam menus read the physical pad and before publishing gamepad state or generating mouse/key events. XInput, the HID/DualSense paths and key/mouse profiles therefore share the same logical layout. The overlay's confirmation/back buttons and its navigation remain unchanged; USB keyboard/mouse are unaffected. No polling-time configuration file reads are added. Host tests cover all face/click combinations, axis directions, both toggles together, persistence, rollback and inactive-profile isolation; console behavior remains to be tested.
 
@@ -61,7 +63,7 @@ The colours are the Steam client's: page `#1b2838`, band `#171a21`, highlight `#
 | CONTROLS | CONTROLLER: generic, Xbox 360, Xbox One, DualSense | slider | per program, `pad.<exe>=` |
 | | SWAP STICKS | toggle | per program, `swapsticks.<exe>=on` |
 | | SWAP A/B AND X/Y | toggle | per program, `swapbuttons.<exe>=on` |
-| | MOUSE | toggle | this run only |
+| | RIGHT STICK MOUSE (05.22) | toggle, off by default | per program, `rstickmouse.<exe>=on` |
 | | CURSOR: game, always, hidden | slider | per program, `cursor.<exe>=` |
 | | KEY MAPPING (04.36) | action: a screen of the pad's buttons and their keys | per program, `C:\orbis\padmaps\<exe>.ini` |
 | | KEYBOARD | action: the on-screen keyboard | no |
@@ -120,7 +122,7 @@ CONTROLS → KEY MAPPING gives each button and stick direction a keyboard key or
 - **The value at the right of a row** is one of:
   - its key, in the accent colour while it differs from the saved file;
   - `--`, for no key. It is in the accent colour when a saved key is being cleared;
-  - `AUTO: <arrow>`, dim, on a left stick direction without a key. Once a profile has keys, `hw_pad.c` gives the left stick the arrows;
+  - `AUTO: W`, `AUTO: S`, `AUTO: A` or `AUTO: D`, dim, on an unmapped left-stick direction. Once a profile has keys, `hw_pad.c` maps the left stick to WASD; explicit `stick_up/down/left/right` lines override those defaults;
   - `POINTER`, dim, on a stick that `stick = mouse` or `rstick = mouse` keeps as the pointer or mouse look;
   - `SYSTEM`, on SHARE. The system keeps that button: the SDK's pad state has no bit for it, so it cannot be mapped. X on it only shows a toast.
 - **The bottom band, as in the menu.** It holds the help and the buttons line:
@@ -163,8 +165,9 @@ L3+R3 closes everything from either place, and unsaved changes are dropped.
 - The right stick's directions do not apply with `rstick = mouse`. The screen drops that line, and likewise `stick = mouse`, once a direction of that stick gets a key.
 - The rules of W181 are unchanged:
   - once a profile has a key, buttons without one send nothing;
-  - the left stick sends the arrows unless named or `stick = mouse`;
-  - keys do not go while a program reads the pad through XInput (game mode).
+  - the left stick sends W/S/A/D unless named or `stick = mouse`;
+  - while a program reads the pad through XInput (game mode), stick directions send no keys and the game reads the sticks.
+- 05.23: a mapped button sends its key in game mode too (GTA III with OPTIONS = escape did nothing before). XInput, DirectInput and the DualSense report then see that button released, and L2/R2 also as triggers, so the game does not get the same press twice; unmapped buttons and the sticks reach the game as before.
 - The screen's help says this.
 
 Limits:
