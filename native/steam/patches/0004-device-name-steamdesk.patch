@@ -52,7 +52,7 @@ diff -ru a/src/steam/backend/cloud_sync.h b/src/steam/backend/cloud_sync.h
  inline constexpr std::size_t kMaxLocalSaveFiles = 10'000;
  inline constexpr std::uint64_t kMaxLocalSaveBytes = 512ULL * 1024 * 1024;
 -inline constexpr const char* kMachineName = "Playden";
-+inline constexpr const char* kMachineName = "SteamDesk";
++inline constexpr const char* kMachineName = "OrbisDesk";
  
  std::string AccountKey(std::uint64_t steam_id);
  
