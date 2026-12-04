@@ -67,13 +67,19 @@ def load_lock(path=None):
     return lock
 
 
-def download_asset(repository, tag, name, directory):
-    """One release asset through the GitHub CLI (public and private repositories alike)."""
+def download_asset(repository, tag, record, directory):
+    """Fetch one locked asset, preferring the verified content-addressed NFS cache."""
+    name = record['name']
+    path = directory / name
+    if product_cache.restore_nfs_blob(record['sha256'], path, record['size']):
+        return path
+    # GitHub CLI handles redirects and authentication for public and private releases.
     subprocess.run(['gh', 'release', 'download', tag, '--repo', repository, '--pattern', name,
                     '--dir', str(directory)], check=True, timeout=3600)
-    path = directory / name
     if path.is_symlink() or not path.is_file():
         raise ValueError('Prebuilt asset was not downloaded: ' + name)
+    checked(path, record)
+    product_cache.save_nfs_blob(path, record['sha256'], record['size'])
     return path
 
 
@@ -108,13 +114,13 @@ def fetch(block, key_record, bundle, lock_path=None):
             downloads.mkdir()
             sealed = stage / 'bundle'
             sealed.mkdir()
-            manifest = checked(download_asset(entry['repository'], entry['tag'], entry['manifest']['name'], downloads),
+            manifest = checked(download_asset(entry['repository'], entry['tag'], entry['manifest'], downloads),
                                entry['manifest'])
             shutil.move(str(manifest), str(sealed / 'manifest.json'))
             # Join part by part so the peak is one payload plus one part.
             with (sealed / 'payload.tar.gz').open('wb') as payload:
                 for record in entry['payload']['parts']:
-                    part = checked(download_asset(entry['repository'], entry['tag'], record['name'], downloads), record)
+                    part = checked(download_asset(entry['repository'], entry['tag'], record, downloads), record)
                     with part.open('rb') as source:
                         shutil.copyfileobj(source, payload, 1024 * 1024)
                     part.unlink()

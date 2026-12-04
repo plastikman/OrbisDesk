@@ -32,7 +32,8 @@ class PrebuiltTests(unittest.TestCase):
         self.downloads = []
         patch.object(prebuilt, 'download_asset', side_effect=self.download).start()
 
-    def download(self, repository, tag, name, directory):
+    def download(self, repository, tag, record, directory):
+        name = record['name']
         self.downloads.append(name)
         shutil.copyfile(self.release / name, directory / name)
         return directory / name

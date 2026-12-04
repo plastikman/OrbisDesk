@@ -59,15 +59,24 @@ jobs:
     uses: ./.github/workflows/ci-pr.yml
   build:
     needs: [authorize, checks]
-    runs-on: ubuntu-22.04
+    runs-on: orbisdesk-build
     timeout-minutes: 360
     env:
       PRODUCT_CACHE_MODE: ${{ inputs.cache_mode || 'reuse' }}
+      ORBISDESK_NFS_CACHE: /orbis-cache/deps/orbisdesk
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Verify the cluster NFS cache mount
+        run: |
+          set -euo pipefail
+          test -d /orbis-cache/deps
+          mkdir -p "$ORBISDESK_NFS_CACHE"
+          probe="$ORBISDESK_NFS_CACHE/.write-check-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          : > "$probe"
+          rm "$probe"
       - name: Prepare the product runner (same setup as the prebuilt blocks)
         timeout-minutes: 30
         uses: ./.github/actions/product-runner
