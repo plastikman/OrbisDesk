@@ -28,13 +28,17 @@ valor de cadena o DWORD. Se ignoran las líneas vacías y las que comienzan con 
 
 [HKLM32\Software\Example\Game]
 "Example number"=dword:42
+
+[HKLM32\Software\Bethesda Softworks\Fallout3]
+"Installed Path"=string:"D:\\orbisdesk\\Import\\Fallout 3\\"
 ```
 
 La sección de Half-Life y el nombre del valor coinciden con el prefijo de Wine actual. El valor es solo un marcador de
 posición; no publique ni comparta una clave real.
 
 Se admiten las secciones `HKCU`, `HKLM`, `HKCU32` y `HKLM32`. Las ramas sin sufijo usan la vista de registro de 64 bits;
-el sufijo `32` selecciona la vista de 32 bits. Las cadenas van entre comillas; los escapes permitidos son `\\`, `\"`,
+el sufijo `32` selecciona la vista de 32 bits (la que los editores de registro de Windows de 64 bits muestran como
+`WOW6432Node`). Las cadenas van entre comillas; los escapes permitidos son `\\`, `\"`,
 `\n`, `\r` y `\t`. Los DWORD pueden ser decimales o hexadecimales (`dword:0x2a`). El archivo completo se analiza antes
 de escribir valores; la sintaxis no admitida y los archivos mal formados se rechazan con el número de línea. El
 importador solo crea claves y establece valores; no elimina datos ni ejecuta comandos.
