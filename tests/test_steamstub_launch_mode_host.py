@@ -59,8 +59,8 @@ static std::string WindowsToUnix(const std::string& p){return p;}
 static bool EmulatorEnabled(const std::string&){return emulated;}
 struct LaunchOverride {bool set=false;};  // no executable chosen on the game's page (steam_shortcut.h)
 static LaunchOverride ReadLaunchOverride(const std::string&){return {};}
-static std::string RegistrySeedPath(const std::string& p){return p+"/.orbisdesk/registry.seed";}
-static std::string RegistrySeedStatePath(const std::string& p){return p+"/.orbisdesk/registry.seed.state";}
+static std::string RegistrySeedPath(const std::string& p){return p+"/registry.seed";}
+static std::string RegistrySeedStatePath(const std::string& p){return p+"/registry.seed.state";}
 static std::string RegistrySeedState(const std::string&){return registry_seed_state;}
 static std::string UnixToWindows(const std::string& p){return p;}
 static bool RestoreEmulator(const std::string&,void(*)(const char*,...),std::string*){if(restore_fail)return false;emulated=false;return true;}
@@ -131,17 +131,16 @@ int main(int argc,char** argv){
  assert(online_plan.ok&&online_plan.online&&online_plan.start.image==game_root+"/game.exe"&&online_plan.ini.empty());
  pad={STEAM_UI_DOWN,STEAM_UI_CROSS};assert(LaunchModeMenu(game,page,record));
  assert(CurrentLaunchMode(game_root)==kModeDirect&&!ShortcutThroughLauncher(game_root));
- fs::create_directories(game_root+"/.orbisdesk");
- std::ofstream(game_root+"/.orbisdesk/registry.seed")<<"[HKCU\\Software\\Example]\\n\"Key\"=string:\"value\"\\n";
+ std::ofstream(game_root+"/registry.seed")<<"[HKCU\\Software\\Example]\\n\"Key\"=string:\"value\"\\n";
  record.steamstub=false;for(auto& check:record.checks)check.steamstub=false;
  registry_seed_state="pending";
  auto seeded_plan=PlanLaunch(game.app,record,game_root);
- assert(seeded_plan.ok&&seeded_plan.registry_seed==game_root+"/.orbisdesk/registry.seed");
- assert(seeded_plan.registry_state==game_root+"/.orbisdesk/registry.seed.state");
+ assert(seeded_plan.ok&&seeded_plan.registry_seed==game_root+"/registry.seed");
+ assert(seeded_plan.registry_state==game_root+"/registry.seed.state");
  assert(ShortcutThroughLauncher(game_root));
  registry_seed_state="applied";assert(!ShortcutThroughLauncher(game_root));
  registry_seed_state="failed";assert(ShortcutThroughLauncher(game_root));
- fs::remove(game_root+"/.orbisdesk/registry.seed");assert(!ShortcutThroughLauncher(game_root));
+ fs::remove(game_root+"/registry.seed");assert(!ShortcutThroughLauncher(game_root));
  registry_seed_state.clear();
  record.steamstub=true;for(auto& check:record.checks)check.steamstub=true;
  orbisdesk::emulated=true;orbisdesk::restore_fail=true;

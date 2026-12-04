@@ -44,7 +44,6 @@ namespace steam = playden::steam;
 namespace {
 
 constexpr char kRecord[] = ".orbisdesk-install.json";
-constexpr char kSeedDirectory[] = ".orbisdesk";
 constexpr char kSeedFile[] = "registry.seed";
 constexpr char kSeedStateFile[] = "registry.seed.state";
 constexpr int kWorkers = 4;
@@ -630,11 +629,11 @@ bool ReadInstallRecord(const std::string& root, InstalledRecord* record) {
 }
 
 std::string RegistrySeedPath(const std::string& root) {
-  return root + "/" + kSeedDirectory + "/" + kSeedFile;
+  return root + "/" + kSeedFile;
 }
 
 std::string RegistrySeedStatePath(const std::string& root) {
-  return root + "/" + kSeedDirectory + "/" + kSeedStateFile;
+  return root + "/" + kSeedStateFile;
 }
 
 std::string RegistrySeedState(const std::string& root) {
@@ -845,7 +844,8 @@ InstallResult RunInstall(const std::string& ca, steam::CmClient& cm, const playd
   const std::map<std::string, Placement> files = MergeDepots(depots, &folders, &result.links);
   for (const auto& [key, placed] : files) {
     const std::string path = Lower(placed.file->path);
-    if (path == ".orbisdesk/registry.seed" || path == ".orbisdesk/registry.seed.state" ||
+    if (path == "registry.seed" || path == "registry.seed.state" || path.rfind("registry.seed.", 0) == 0 ||
+        path == ".orbisdesk/registry.seed" || path == ".orbisdesk/registry.seed.state" ||
         path.rfind(".orbisdesk/registry.seed.", 0) == 0)
       return fail("reserved_path", "THE GAME DEPOT USES ORBISDESK'S RESERVED TITLE SETUP PATH.");
   }

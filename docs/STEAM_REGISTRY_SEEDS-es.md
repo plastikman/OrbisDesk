@@ -7,12 +7,13 @@ registro específicos del título para completar su primer inicio. Una instalaci
 opcional en:
 
 ```text
-<carpeta de instalación del juego>/.orbisdesk/registry.seed
+<carpeta de instalación del juego>/registry.seed
 ```
 
 Cree el archivo antes de iniciar la instalación. El instalador conserva este archivo auxiliar y lo prepara para el
 primer inicio de ese título. Por ejemplo, si la carpeta seleccionada será `/data/orbisdesk/steam-games/70`, la semilla
-va en `/data/orbisdesk/steam-games/70/.orbisdesk/registry.seed`. OrbisDesk indica cuando una semilla está preparada.
+va en `/data/orbisdesk/steam-games/70/registry.seed`. Mantenga este archivo visible para las herramientas de
+transferencia. OrbisDesk indica cuando una semilla está preparada.
 
 ## Formato
 
@@ -45,8 +46,8 @@ importador solo crea claves y establece valores; no elimina datos ni ejecuta com
 - En el primer inicio de un título preparado, `steam-open.exe` aplica los valores mediante la API de registro Win32 de
   Wine, guarda las ramas afectadas y registra `applied`. Los inicios siguientes usan el flujo normal.
 - Un error de análisis o escritura bloquea ese inicio y registra `failed`. Corrija la semilla y escriba `pending` en
-  `.orbisdesk/registry.seed.state` para reintentar. Los registros incluyen la línea o el índice del valor que falló y
-  el error de Windows, nunca el contenido de los valores.
+  `registry.seed.state` dentro de la carpeta del juego para reintentar. Los registros incluyen la línea o el índice
+  del valor que falló y el error de Windows, nunca el contenido de los valores.
 - La desinstalación elimina la semilla y su estado junto con la carpeta del juego. Una instalación limpia posterior
   puede volver a aplicar la semilla.
 

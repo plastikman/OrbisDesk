@@ -6,12 +6,13 @@ Steam-installed games share OrbisDesk's Wine prefix. Some games need title-speci
 first start. A clean install can carry an optional seed at:
 
 ```text
-<game install folder>/.orbisdesk/registry.seed
+<game install folder>/registry.seed
 ```
 
 Create the file before starting the install. The installer preserves the sidecar and arms it for that title's first
 launch. For example, if the selected install folder will be `/data/orbisdesk/steam-games/70`, the seed belongs at
-`/data/orbisdesk/steam-games/70/.orbisdesk/registry.seed`. OrbisDesk reports when a seed is armed.
+`/data/orbisdesk/steam-games/70/registry.seed`. Keep this file visible to file-transfer tools; OrbisDesk reports
+when a seed is armed.
 
 ## Format
 
@@ -44,8 +45,8 @@ values; it does not delete registry data or execute commands.
 - On the first launch of an armed title, `steam-open.exe` applies the entries through Wine's Win32 registry API, flushes
   the affected hives, and records `applied`. Launches then use the normal route.
 - A parse or registry-write failure blocks that launch and records `failed`. Fix the seed, then write `pending` to
-  `.orbisdesk/registry.seed.state` to retry. Logs include the failing line or value index and the Windows error, never
-  registry value contents.
+  `registry.seed.state` in the game folder to retry. Logs include the failing line or value index and the Windows
+  error, never registry value contents.
 - Uninstall removes the seed and its state with the game's folder. A later clean install can seed again.
 
 This is per-title install bookkeeping, not registry isolation. The titles still share one prefix, so a seed can affect
