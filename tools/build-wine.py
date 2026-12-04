@@ -54,10 +54,20 @@ def main():
         print('applying ' + ', '.join(p.name for p in wine_source_patches.PATCHES) +
               ' (python3 tools/wine_source_patches.py reverse restores the clean pin)', flush=True)
     wine_source_patches.apply()
+    if wine_source_patches.state() != 'applied':
+        raise SystemExit('Wine source patches are not in the verified applied state')
     upstream = ROOT / 'upstream/prospero-win'
     builder = upstream / 'tools/build_wine_runtime.sh'
     script = builder.read_text().replace('root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)',
                                         'root=' + __import__('shlex').quote(str(upstream)))
+    dirty_check = ('    if [ -n "$(git -C "$source_dir" status --porcelain)" ]; then\n'
+                   '        fail "Wine checkout is dirty: $source_dir"\n'
+                   '    fi')
+    if script.count(dirty_check) != 1:
+        raise SystemExit('Unexpected Wine source cleanliness check in ' + str(builder))
+    # The pinned Wine checkout intentionally carries the verified OrbisDesk patch set.
+    # wine_source_patches.apply() above rejects any other source modification.
+    script = script.replace(dirty_check, '    # Source patch state was verified by OrbisDesk before invoking this builder.')
     script = script.replace('CONFIGURE_ARGS="--enable-archs=i386,x86_64 --disable-tests"',
                             'CONFIGURE_ARGS="' + HOST_CONFIGURE_ARGS + '"')
     # Prefix initialization needs wineusb.sys PE resources even when configure
