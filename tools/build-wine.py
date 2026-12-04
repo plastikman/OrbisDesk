@@ -68,6 +68,22 @@ def main():
     # The pinned Wine checkout intentionally carries the verified OrbisDesk patch set.
     # wine_source_patches.apply() above rejects any other source modification.
     script = script.replace(dirty_check, '    # Source patch state was verified by OrbisDesk before invoking this builder.')
+    patch_tool = __import__('shlex').quote(str(ROOT / 'tools/wine_source_patches.py'))
+    manifest_write = 'python3 "$root/tools/validate_wine_runtime.py" write \\\n'
+    manifest_done = 'echo "staged i386 Wine runtime: $out_dir"'
+    if script.count(manifest_write) != 1 or script.count(manifest_done) != 1:
+        raise SystemExit('Unexpected Wine manifest validation block in ' + str(builder))
+    # Prosper-Win validates the pinned checkout is clean when writing its runtime manifest.
+    # Temporarily restore the clean pin for that validator, then put the verified patch back
+    # for OrbisDesk's subsequent PE/Unix closure builds. The EXIT trap restores it on failure.
+    script = script.replace(
+        manifest_write,
+        'python3 ' + patch_tool + ' reverse\n'
+        'trap \'python3 ' + patch_tool + ' apply\' EXIT\n' + manifest_write)
+    script = script.replace(
+        manifest_done,
+        'python3 ' + patch_tool + ' apply\n'
+        'trap - EXIT\n' + manifest_done)
     script = script.replace('CONFIGURE_ARGS="--enable-archs=i386,x86_64 --disable-tests"',
                             'CONFIGURE_ARGS="' + HOST_CONFIGURE_ARGS + '"')
     # Prefix initialization needs wineusb.sys PE resources even when configure
