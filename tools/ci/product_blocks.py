@@ -16,6 +16,7 @@ import tarfile
 from common import ROOT, RESULTS, phase, run, sha, write_json
 from product_cache import normalize_wine_source, product_download as download
 from runner_disk import record as record_disk, GIB
+import wine_source_patches
 
 LLVM_RUNTIME_SUBTREES = (
     'runtimes', 'libcxx', 'libcxxabi', 'libunwind', 'libc', 'cmake',
@@ -127,12 +128,15 @@ def wine_prerequisites():
 
 def build_wine():
     """Complete host Wine tree, its PE/Unix closures and the sealed prefix produced from it."""
-    python('build-wine', '--jobs', '2', '--release-build')
-    python('build-host-wine-closure', '--jobs', '2', '--product-staging')
-    python('build-host-wine-unix')
-    python('build-host-wine-tree', '--jobs', str(max(2, os.cpu_count() or 2)))
-    python('prepare-host-prefix')
-    producers = list((ROOT / 'reports/increment15/prefix-producer').glob('*/report.json'))
-    if len(producers) != 1:
-        raise ValueError('Expected one new native prefix producer')
-    python('package-wine-prefix', producers[0].parent, ROOT / 'reports/increment15/prefix-package')
+    # Every host Wine step compiles from the checkout: its source patches stay applied for the whole block,
+    # and the clean pin comes back after it (tools/wine_source_patches.py)
+    with wine_source_patches.applied():
+        python('build-wine', '--jobs', '2', '--release-build')
+        python('build-host-wine-closure', '--jobs', '2', '--product-staging')
+        python('build-host-wine-unix')
+        python('build-host-wine-tree', '--jobs', str(max(2, os.cpu_count() or 2)))
+        python('prepare-host-prefix')
+        producers = list((ROOT / 'reports/increment15/prefix-producer').glob('*/report.json'))
+        if len(producers) != 1:
+            raise ValueError('Expected one new native prefix producer')
+        python('package-wine-prefix', producers[0].parent, ROOT / 'reports/increment15/prefix-package')

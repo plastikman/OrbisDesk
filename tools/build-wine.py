@@ -13,6 +13,8 @@ import os
 import pathlib
 import subprocess
 
+import wine_source_patches
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HOST_CONFIGURE_ARGS = ('--enable-archs=i386,x86_64 --disable-tests --without-x '
                        '--without-freetype --enable-wineusb-sys')
@@ -46,9 +48,12 @@ def main():
     head = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
     if head != lock['commit']:
         raise SystemExit('Wine source revision mismatch')
-    dirty = subprocess.check_output(['git', '-C', str(source), 'status', '--porcelain'], text=True).strip()
-    if dirty:
-        raise SystemExit('Wine source must be clean')
+    # The block's source patches (tools/wine_source_patches.py): applied to a clean checkout here and left for
+    # build-host-wine-closure/-tree, which compile from it too; any other modification stops the build.
+    if wine_source_patches.state() == 'clean':
+        print('applying ' + ', '.join(p.name for p in wine_source_patches.PATCHES) +
+              ' (python3 tools/wine_source_patches.py reverse restores the clean pin)', flush=True)
+    wine_source_patches.apply()
     upstream = ROOT / 'upstream/prospero-win'
     builder = upstream / 'tools/build_wine_runtime.sh'
     script = builder.read_text().replace('root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)',
@@ -87,6 +92,8 @@ def main():
     report = {'schema_version': 1, 'wine_commit': head, 'status': 'built' if not result.returncode else 'blocked',
               'environment': 'WSL cross-built PE modules; PS4 execution unvalidated',
               'builder_sha256': hashlib.sha256(builder.read_bytes()).hexdigest(),
+              'source_patch': 'patches/wine/0005-quartz-mp3-without-gstreamer.patch',
+              'source_patch_sha256': hashlib.sha256((ROOT / 'patches/wine/0005-quartz-mp3-without-gstreamer.patch').read_bytes()).hexdigest(),
               'driver_sha256': hashlib.sha256(driver.read_bytes()).hexdigest(),
               'exit_code': result.returncode, 'logs': '.deps/wine/runtime/',
               'hardware_status': 'pending', 'debug_symbols': not args.release_build}

@@ -33,6 +33,7 @@ WINE_RECIPE_INPUTS = ('tools/build-wine.py', 'tools/build-host-wine-closure.py',
                       'tools/build-host-wine-tree.py', 'tools/wine_module_names.py', 'tools/wine_product_seeds.py',
                       'tools/stage-wine-i386.py', 'tools/stage-wine-programs.py', 'tools/stage-wine-extras.py',
                       'tools/stage-mshtml-hw.py', 'tools/stage-dshow-i386.py', 'tools/build.py',
+                      'patches/wine/0005-quartz-mp3-without-gstreamer.patch', 'tools/wine_source_patches.py',
                       'tools/verify_artifacts.py', 'tools/prepare-host-prefix.py', 'tools/package-wine-prefix.py',
                       'tools/wine_prefix.py')
 WINE_RECIPE_TREES = ('fixtures/win32/',)
