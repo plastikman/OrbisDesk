@@ -29,6 +29,8 @@ on:
       - 'platform/ps4/pw_telemetry.h'
       - 'tools/project_brand.py'
       - 'tools/build-wine.py'
+      - 'tools/wine_source_patches.py'
+      - 'patches/wine/0005-quartz-mp3-without-gstreamer.patch'
       - 'tools/build-host-wine-*.py'
       - 'tools/wine_module_names.py'
       - 'tools/wine_product_seeds.py'

@@ -123,7 +123,6 @@ def main():
     if args.with_wine_platform:
         local_inputs += [ROOT / "tools/build-wine-ps4.py", ROOT / "tools/prepare-wine-ps4.py",
                          ROOT / "patches/wine/0001-ps4-memory-paths-files-cdrom.patch",
-                         ROOT / "patches/wine/0005-quartz-mp3-without-gstreamer.patch",
                          ROOT / ".deps/wine/ps4-overlay/manifest.json", ROOT / ".deps/wine/ps4-unix/include/config.h",
                          ROOT / ".deps/wine/ps4-unix/orbis-cc"]
         local_inputs += sorted((ROOT / ".deps/wine/ps4-overlay/dlls/ntdll/unix").glob("*.c"))

@@ -13,6 +13,8 @@ import os
 import pathlib
 import subprocess
 
+import wine_source_patches
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 HOST_CONFIGURE_ARGS = ('--enable-archs=i386,x86_64 --disable-tests --without-x '
                        '--without-freetype --enable-wineusb-sys')
@@ -46,18 +48,12 @@ def main():
     head = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
     if head != lock['commit']:
         raise SystemExit('Wine source revision mismatch')
-    dirty = subprocess.check_output(['git', '-C', str(source), 'status', '--porcelain'], text=True).strip()
-    if dirty:
-        patch = ROOT / 'patches/wine/0005-quartz-mp3-without-gstreamer.patch'
-        expected = set()
-        for line in patch.read_text().splitlines():
-            if line.startswith('diff --git a/'):
-                expected.add(line.split(' b/', 1)[0][len('diff --git a/'):])
-        actual = {line[3:] for line in dirty.splitlines()}
-        if (not expected or actual != expected or
-                subprocess.run(['git', '-C', str(source), 'apply', '--reverse', '--check', str(patch)],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode):
-            raise SystemExit('Wine source must be clean except for the exact issue #143 MP3 patch')
+    # The block's source patches (tools/wine_source_patches.py): applied to a clean checkout here and left for
+    # build-host-wine-closure/-tree, which compile from it too; any other modification stops the build.
+    if wine_source_patches.state() == 'clean':
+        print('applying ' + ', '.join(p.name for p in wine_source_patches.PATCHES) +
+              ' (python3 tools/wine_source_patches.py reverse restores the clean pin)', flush=True)
+    wine_source_patches.apply()
     upstream = ROOT / 'upstream/prospero-win'
     builder = upstream / 'tools/build_wine_runtime.sh'
     script = builder.read_text().replace('root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)',
