@@ -2,17 +2,18 @@
 
 [English](STEAM_REGISTRY_SEEDS.md) | [Español](STEAM_REGISTRY_SEEDS-es.md)
 
-Steam-installed games share OrbisDesk's Wine prefix. Some games need title-specific registry values to complete their
-first start. A clean install can carry an optional seed at:
+Steam-installed and imported games share OrbisDesk's Wine prefix. Some games need title-specific registry values to
+complete their first start. Put an optional seed in the title's game folder:
 
 ```text
 <game install folder>/registry.seed
 ```
 
-Create the file before starting the install. The installer preserves the sidecar and arms it for that title's first
-launch. For example, if the selected install folder will be `/data/orbisdesk/steam-games/70`, the seed belongs at
-`/data/orbisdesk/steam-games/70/registry.seed`. Keep this file visible to file-transfer tools; OrbisDesk reports
-when a seed is armed.
+For a Steam install, create the file before starting the install. The installer preserves the sidecar and arms it for
+that title's first launch. For an imported game, put the file beside the selected executable and OrbisDesk arms it
+when you choose Play. For example, an imported game at
+`D:\orbisdesk\Import\Sierra\Half-Life` uses
+`D:\orbisdesk\Import\Sierra\Half-Life\registry.seed`. Keep this file visible to file-transfer tools.
 
 ## Format
 
@@ -44,6 +45,9 @@ values; it does not delete registry data or execute commands.
 - An install record that predates this feature is treated as `legacy` and is not modified automatically.
 - On the first launch of an armed title, `steam-open.exe` applies the entries through Wine's Win32 registry API, flushes
   the affected hives, and records `applied`. Launches then use the normal route.
+- An imported game's first Play writes the same launch plan used by Steam-installed titles and routes through
+  `steam-open.exe`; the imported executable starts only after its seed is applied. The mutable state sidecar is kept
+  beside the seed, so the source folder must be writable for the first launch.
 - A parse or registry-write failure blocks that launch and records `failed`. Fix the seed, then write `pending` to
   `registry.seed.state` in the game folder to retry. Logs include the failing line or value index and the Windows
   error, never registry value contents.

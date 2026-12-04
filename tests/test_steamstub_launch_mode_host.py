@@ -21,6 +21,7 @@ code = r'''
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 #include <unistd.h>
 #include "steam_ui.h"
@@ -32,7 +33,8 @@ static std::string failure;
 static std::deque<unsigned> pad;
 static unsigned refreshed;
 static std::string registry_seed_state;
-struct Game {uint32_t app;std::string name;};
+struct Game {uint32_t app=0;std::string name;bool non_steam=false;
+ struct NonSteam {uint32_t id=0;std::string program,folder,options;} ns;};
 static std::string GameRoot(uint32_t) {return game_root;}
 static void note(const char*,...) {}
 static void trace_note(const char*,...) {}
@@ -62,7 +64,9 @@ static LaunchOverride ReadLaunchOverride(const std::string&){return {};}
 static std::string RegistrySeedPath(const std::string& p){return p+"/registry.seed";}
 static std::string RegistrySeedStatePath(const std::string& p){return p+"/registry.seed.state";}
 static std::string RegistrySeedState(const std::string&){return registry_seed_state;}
+static bool SetRegistrySeedState(const std::string&,const std::string& state){registry_seed_state=state;return true;}
 static std::string UnixToWindows(const std::string& p){return p;}
+static std::string WindowsFolder(const std::string& p){auto i=p.find_last_of("/\\");return i==std::string::npos?std::string():p.substr(0,i);}
 static bool RestoreEmulator(const std::string&,void(*)(const char*,...),std::string*){if(restore_fail)return false;emulated=false;return true;}
 static bool ForgetEmulator(const std::string&){++forgotten_emulators;emulated=false;return true;}
 static bool EnableEmulator(const std::string&,uint32_t,const std::vector<std::string>&,const std::string&,
@@ -74,6 +78,7 @@ static Shortcuts WriteGameShortcuts(uint32_t,const std::string&,const InstallRes
 }
 constexpr const char* kColdClientFile=".orbisdesk-coldclient.txt";
 constexpr const char* kLaunchModeFile=".orbisdesk-launch-mode.txt";
+static std::string kLaunchPlanDir;
 static std::string cold_dir;
 #define kColdClientDir cold_dir
 constexpr const char* kColdClientWindows="C:\\orbis\\steam\\coldclient";
@@ -89,6 +94,7 @@ static void RefreshLaunchPlan(uint32_t){++refreshed;}
 ''' + part('struct ColdClientState {','// a second launcher') + part('bool ColdClientFilesReady(',"// The loader's ini")
 code += part("// The loader's ini",'// ---- each installed game')
 code += part('struct LaunchPlan {','void RefreshLaunchPlan(')
+code += part('enum class NonSteamSeedRoute {','void PlayGame(')
 code += part('enum LaunchMode {','bool LaunchModeMenu(const Game& game, const bp::GameView& page, const orbisdesk::InstalledRecord& record);')
 code += part('std::string LaunchModeText(', '// Triangle on an installed')
 code += part('bool LaunchModeMenu(const Game& game, const bp::GameView& page, const orbisdesk::InstalledRecord& record) {',
@@ -96,11 +102,12 @@ code += part('bool LaunchModeMenu(const Game& game, const bp::GameView& page, co
 code += r'''
 int main(int argc,char** argv){
  assert(argc==2);game_root=std::string(argv[1])+"/one";cold_dir=std::string(argv[1])+"/cold";
+ kLaunchPlanDir=std::string(argv[1])+"/launch";
  fs::create_directories(game_root);fs::create_directories(cold_dir);
  for(auto n:{"steamclient.dll","steamclient64.dll","steamclient_loader_x86.exe","steamclient_loader_x64.exe",
               "orbisdesk_steamstub_x86.dll","orbisdesk_steamstub_x64.dll"})std::ofstream(cold_dir+"/"+n)<<"fixture";
  std::ofstream(game_root+"/game.exe")<<"EXE unchanged";
- Game game{19680,"fixture"};orbisdesk::InstalledRecord record;bp::GameView page;
+ Game game;game.app=19680;game.name="fixture";orbisdesk::InstalledRecord record;bp::GameView page;
  assert(CurrentLaunchMode(game_root)==kModeDirect);
  assert(RecommendedLaunchMode(record)==kModeOnline);
  assert(WriteText(game_root+"/"+kColdClientFile,"on\n",0644));
@@ -142,6 +149,18 @@ int main(int argc,char** argv){
  registry_seed_state="failed";assert(ShortcutThroughLauncher(game_root));
  fs::remove(game_root+"/registry.seed");assert(!ShortcutThroughLauncher(game_root));
  registry_seed_state.clear();
+ Game imported;imported.app=0x80000001u;imported.name="imported";imported.non_steam=true;
+ imported.ns.id=imported.app;imported.ns.program=game_root+"/game.exe";imported.ns.folder=game_root;imported.ns.options="-windowed";
+ std::ofstream(game_root+"/registry.seed")<<"[HKCU\\Software\\Example]\n\"Key\"=string:\"value\"\n";
+ orbisdesk::LaunchEntry imported_launch;registry_seed_state.clear();
+ assert(PrepareNonSteamRegistrySeed(imported,&imported_launch)==NonSteamSeedRoute::kReady);
+ assert(imported_launch.image=="C:\\orbis\\steam-open.exe"&&imported_launch.arguments=="--play "+std::to_string(imported.app));
+ std::string imported_plan;assert(ReadAll(kLaunchPlanDir+"/"+std::to_string(imported.app)+".plan",&imported_plan,&error));
+ assert(imported_plan.find("registry_seed="+game_root+"/registry.seed\n")!=std::string::npos);
+ assert(imported_plan.find("command=\""+game_root+"/game.exe\" -windowed\n")!=std::string::npos);
+ assert(registry_seed_state=="pending");registry_seed_state="applied";
+ assert(PrepareNonSteamRegistrySeed(imported,&imported_launch)==NonSteamSeedRoute::kNone);
+ fs::remove(game_root+"/registry.seed");registry_seed_state.clear();
  record.steamstub=true;for(auto& check:record.checks)check.steamstub=true;
  orbisdesk::emulated=true;orbisdesk::restore_fail=true;
  pad={STEAM_UI_DOWN,STEAM_UI_DOWN,STEAM_UI_DOWN,STEAM_UI_CROSS};

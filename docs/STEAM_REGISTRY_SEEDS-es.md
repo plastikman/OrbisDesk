@@ -2,18 +2,20 @@
 
 [English](STEAM_REGISTRY_SEEDS.md) | [Español](STEAM_REGISTRY_SEEDS-es.md)
 
-Los juegos instalados desde Steam comparten el prefijo de Wine de OrbisDesk. Algunos juegos necesitan valores de
-registro específicos del título para completar su primer inicio. Una instalación limpia puede incluir una semilla
-opcional en:
+Los juegos instalados desde Steam y los importados comparten el prefijo de Wine de OrbisDesk. Algunos juegos
+necesitan valores de registro específicos del título para completar su primer inicio. Coloque una semilla opcional
+en la carpeta del juego:
 
 ```text
 <carpeta de instalación del juego>/registry.seed
 ```
 
-Cree el archivo antes de iniciar la instalación. El instalador conserva este archivo auxiliar y lo prepara para el
-primer inicio de ese título. Por ejemplo, si la carpeta seleccionada será `/data/orbisdesk/steam-games/70`, la semilla
-va en `/data/orbisdesk/steam-games/70/registry.seed`. Mantenga este archivo visible para las herramientas de
-transferencia. OrbisDesk indica cuando una semilla está preparada.
+Para una instalación de Steam, cree el archivo antes de iniciar la instalación. El instalador conserva este archivo
+auxiliar y lo prepara para el primer inicio de ese título. Para un juego importado, coloque el archivo junto al
+ejecutable seleccionado; OrbisDesk lo prepara al pulsar Jugar. Por ejemplo, un juego en
+`D:\orbisdesk\Import\Sierra\Half-Life` usa
+`D:\orbisdesk\Import\Sierra\Half-Life\registry.seed`. Mantenga este archivo visible para las herramientas de
+transferencia.
 
 ## Formato
 
@@ -45,6 +47,10 @@ importador solo crea claves y establece valores; no elimina datos ni ejecuta com
 - Las instalaciones registradas antes de esta función se consideran `legacy` y no se modifican automáticamente.
 - En el primer inicio de un título preparado, `steam-open.exe` aplica los valores mediante la API de registro Win32 de
   Wine, guarda las ramas afectadas y registra `applied`. Los inicios siguientes usan el flujo normal.
+- Al pulsar Jugar por primera vez en un juego importado, OrbisDesk escribe el mismo plan de inicio que usa para los
+  juegos instalados desde Steam y lo enruta por `steam-open.exe`; el ejecutable importado se inicia después de aplicar
+  la semilla. El estado mutable se guarda junto a la semilla, así que la carpeta de origen debe permitir escritura en
+  el primer inicio.
 - Un error de análisis o escritura bloquea ese inicio y registra `failed`. Corrija la semilla y escriba `pending` en
   `registry.seed.state` dentro de la carpeta del juego para reintentar. Los registros incluyen la línea o el índice
   del valor que falló y el error de Windows, nunca el contenido de los valores.

@@ -1354,6 +1354,51 @@ bool ServeOnlineRequest(Shell& shell) {
   return outcome.ended && close_after && !DownloadRunning();  // a download keeps the client open
 }
 
+enum class NonSteamSeedRoute { kNone, kReady, kError };
+
+// Imported games use their game directory as the title root. Apply an optional registry seed
+// through the same Wine helper used for Steam installs, before the imported executable starts.
+NonSteamSeedRoute PrepareNonSteamRegistrySeed(const Game& game, orbisdesk::LaunchEntry* launch) {
+  if (!game.non_steam || !launch) return NonSteamSeedRoute::kNone;
+  const std::string root = orbisdesk::WindowsToUnix(
+      game.ns.folder.empty() ? orbisdesk::WindowsFolder(game.ns.program) : game.ns.folder);
+  if (root.empty()) return NonSteamSeedRoute::kNone;
+  const std::string seed_path = orbisdesk::RegistrySeedPath(root);
+  if (!orbisdesk::PathExists(seed_path)) return NonSteamSeedRoute::kNone;
+
+  std::string state = orbisdesk::RegistrySeedState(root);
+  if (state.empty()) {
+    if (!orbisdesk::SetRegistrySeedState(root, "pending")) return NonSteamSeedRoute::kError;
+    state = "pending";
+  } else if (state == "failed") {
+    // An explicit retry starts from the seed file again; steam-open records another failure if it persists.
+    if (!orbisdesk::SetRegistrySeedState(root, "pending")) return NonSteamSeedRoute::kError;
+    state = "pending";
+  }
+  if (state == "applied" || state == "none" || state == "legacy") return NonSteamSeedRoute::kNone;
+  if (state != "pending") return NonSteamSeedRoute::kError;
+
+  const std::string seed = orbisdesk::UnixToWindows(seed_path);
+  const std::string seed_state = orbisdesk::UnixToWindows(orbisdesk::RegistrySeedStatePath(root));
+  if (seed.empty() || seed_state.empty()) return NonSteamSeedRoute::kError;
+  const std::string plan_dir = kLaunchPlanDir;
+  const std::string plan_base = plan_dir + "/" + std::to_string(game.ns.id);
+  if (mkdir(plan_dir.c_str(), 0777) && errno != EEXIST) return NonSteamSeedRoute::kError;
+  const std::string command = "\"" + game.ns.program + "\"" +
+                              (game.ns.options.empty() ? "" : " " + game.ns.options);
+  const std::string plan = "state=ok\nimage=" + game.ns.program + "\ncommand=" + command +
+                           "\ndirectory=" + (game.ns.folder.empty() ? orbisdesk::WindowsFolder(game.ns.program)
+                                                                        : game.ns.folder) +
+                           "\nini=0\nchosen=0\nregistry_seed=" + seed + "\nregistry_state=" + seed_state + "\n";
+  if (!WriteText(plan_base + ".plan", plan, 0644)) return NonSteamSeedRoute::kError;
+
+  launch->ok = true;
+  launch->image = "C:\\orbis\\steam-open.exe";
+  launch->arguments = "--play " + std::to_string(game.ns.id);
+  launch->directory = "C:\\orbis";
+  return NonSteamSeedRoute::kReady;
+}
+
 void PlayGame(Shell& shell, const Game& game) {
   if (game.non_steam) {
     const std::string program = orbisdesk::WindowsToUnix(game.ns.program);
@@ -1366,6 +1411,11 @@ void PlayGame(Shell& shell, const Game& game) {
     entry.image = game.ns.program;
     entry.arguments = game.ns.options;
     entry.directory = game.ns.folder.empty() ? orbisdesk::WindowsFolder(game.ns.program) : game.ns.folder;
+    const auto seed_route = PrepareNonSteamRegistrySeed(game, &entry);
+    if (seed_route == NonSteamSeedRoute::kError) {
+      StorageMessage("PLAY\n" + game.name + "\nTHE TITLE REGISTRY SEED COULD NOT BE PREPARED.");
+      return;
+    }
     LaunchAndWait(shell, game, entry);
     return;
   }
