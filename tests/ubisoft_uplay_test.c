@@ -39,6 +39,8 @@ int main(int argc, char **argv)
     GET(int (__cdecl *)(unsigned, ovl *), UPLAY_OVERLAY_Show);
     GET(int (__cdecl *)(unsigned, ovl *), UPLAY_ACH_EarnAchievement);
     GET(int (__cdecl *)(char *), UPLAY_GetLastError);
+    GET(int (__cdecl *)(unsigned, void **, ovl *), UPLAY_PRODUCT_GetProductList);
+    GET(int (__cdecl *)(void *), UPLAY_PRODUCT_ReleaseProductList);
     if (failures) return 1;
 
     char appdata[MAX_PATH];
@@ -103,6 +105,17 @@ int main(int argc, char **argv)
     char error[512];
     CHECK(UPLAY_GetLastError(error) == 1 && error[0]);
     CHECK(UPLAY_GetLastError(error) == 0);
+    void *products = (void *)1;
+    memset(&o, 0, sizeof(o));
+    o.user = 123;
+    CHECK(UPLAY_PRODUCT_GetProductList(0, &products, &o) == 0);
+    CHECK(products == NULL && o.completed && o.result == 2 && o.user == 123);
+    CHECK(UPLAY_GetLastError(error) == 1 && error[0]);
+    memset(&o, 0, sizeof(o));
+    CHECK(UPLAY_PRODUCT_GetProductList(0, NULL, &o) == 0 && o.completed && o.result == 1);
+    products = (void *)1;
+    CHECK(UPLAY_PRODUCT_GetProductList(0, &products, NULL) == 0 && products == NULL);
+    CHECK(UPLAY_PRODUCT_ReleaseProductList(NULL) == 1);
     memset(&o, 0, sizeof(o));
     CHECK(UPLAY_ACH_EarnAchievement(5, &o) == 1 && o.result == 0);
     CHECK(UPLAY_Quit() == 1);

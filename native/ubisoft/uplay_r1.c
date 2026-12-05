@@ -111,6 +111,19 @@ int __cdecl UPLAY_GetLastError(char *out)
 int __cdecl UPLAY_GetNextEvent(UPLAY_Event *out) { (void)out; return 0; }
 int __cdecl UPLAY_PeekNextEvent(UPLAY_Event *out) { (void)out; return 0; }
 
+/* FC3 imports these through upc_r1_loader.dll. The catalog is unsupported:
+ * clear the result and complete with an error, rather than leave a null
+ * function pointer or manufacture a successful product/entitlement list. */
+int __cdecl UPLAY_PRODUCT_GetProductList(uint32_t flags, UPLAY_List **out, UPLAY_Overlapped *o)
+{
+    (void)flags;
+    if (out) *out = NULL;
+    if (o && !out) { complete(o, R_INVALID); return 0; }
+    return offline("PRODUCT_GetProductList", o);
+}
+
+int __cdecl UPLAY_PRODUCT_ReleaseProductList(UPLAY_List *list) { free(list); return 1; }
+
 int __cdecl UPLAY_HasOverlappedOperationCompleted(UPLAY_Overlapped *o)
 {
     return o && *(volatile unsigned char *)&o->completed != 0;

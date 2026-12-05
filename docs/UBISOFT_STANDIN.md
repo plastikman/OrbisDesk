@@ -2,7 +2,7 @@
 
 [English](UBISOFT_STANDIN.md) | [Español](UBISOFT_STANDIN-es.md)
 
-**Status:** AC2's local transport candidate reached Story and the laboratory on a physical PS4 Pro Baikal, firmware 12.50. The first Animus transition remains white. This is partial progress, not full-game acceptance. Far Cry 3 and Blood Dragon remain unverified on this console.
+**Status:** AC2's local transport candidate reached Story and the laboratory on a physical PS4 Pro Baikal, firmware 12.50. The first Animus transition remains white. FC3's product-API candidate reached its logo, and a missing computer-name initialization was verified and corrected in a session; a later whole-title crash remains unresolved. These are partial results, not full-game acceptance. Blood Dragon remains unverified.
 
 ## Why, and the boundary
 
@@ -53,6 +53,7 @@ A game looks for the launcher in `HKLM\SOFTWARE\Ubisoft\Launcher` `InstallDir`, 
 - `UPLAY_USER_IsOwned` returns 1 and `IsInOfflineMode` returns 1. `IsConnected` returns 0.
 - The user is the Windows user. The account id is a fixed placeholder, and the e-mail, password, ticket and CD keys are empty.
 - Savegames complete at once (the launcher's DLL also does them locally). The overlapped result is written, then the completed flag.
+- `UPLAY_PRODUCT_GetProductList` and `UPLAY_PRODUCT_ReleaseProductList` are exported for the installed FC3 loader. The catalog remains unsupported: the query clears its output, returns 0 and completes with connection error 2, or invalid-argument error 1 for a missing output. It does not manufacture a successful product list.
 - **Needs Ubisoft's servers** (friends, party, overlay, achievements list, avatars, chat, store, installer chunks): answered as the launcher's DLL does when it cannot reach the launcher. The overlapped completes with 2 and the call returns 0.
 - **Fire-and-forget calls** (earning an achievement, metadata, presence) succeed and are logged.
 
@@ -76,15 +77,25 @@ The AC2 transport does not record packet payloads or capture executable memory. 
 
 On 2026-12-04, the user reported entering Story, seeing the laboratory and reaching the Animus with the transport candidate on OrbisDesk W303/05.64. The tested Orbit DLL SHA-256 was `44fe2d648352ff280519294e6200fd119956d590ed53b48af63e01518e9fe5ef`; matching logs also recorded local save reads and writes. That candidate included diagnostic capture, removed from the production change. The cleaned implementation requires its own package/console acceptance; the earlier result does not establish that it passes the Animus transition, shutdown or other games.
 
+## FC3 startup prerequisites
+
+The tested Steam copy starts `bin/FC3UpdaterSteam.exe` by default; that updater fails to load because `mfc100.dll` is unavailable. In the game's [EXECUTABLE setting](STEAM_BIG_PICTURE.md#choosing-the-executable), choose `bin/farcry3.exe`, start in `bin`, with empty launch options. This selection is a user setting, not an automatic executable replacement. The game's `upc_r1_loader.dll` then loads `uplay_r1.dll` from the registered Ubisoft directory. Physical evidence identifies Uplay product 46 and a null call to the previously missing product-list export. Adding those two exports allowed the game to progress to its logo.
+
+Wine's `GetComputerNameW` reads `ActiveComputerName`, a volatile key normally initialized by wineboot from the configured `ComputerName`. The packaged prefix does not retain that volatile key. On the console, the API failed with error 2, and DxDiag initialization failed with `E_FAIL`, leaving no root container. Copying the existing configured name into a new volatile active key made the real computer-name call and DxDiag initialization/root-container queries succeed. No hardware values or successful API results were invented.
+
+`steam-open.exe` now performs that initialization before dispatching its commands, including desktop registration and pre-game registration. The [initializer](../native/steam/steam_computer_name.h) preserves an existing active name, validates the configured value and does not replace a pending rename. The source header is included in the Steam build manifest. This integrates the initialization without a separate diagnostic program; acceptance of a package with the final startup integration is still pending. FC3 subsequently exited the entire title with `0xc0000005` during later startup; that failure is not fixed here. The no-GStreamer MP3 support is a separate [change](OBLIVION_MP3.md) already present in the `dev` source, not evidence of this console runtime being updated or of FC3 gameplay working.
+
 ## Tests
 
 `python3 tools/test-ubisoft-standin.py` (WSL, `--wine` names the host Wine when the checkout's `.deps` has none):
 
 1. builds both DLLs as the hardware builder does;
-2. checks that their exports match the `.def` files (24 Orbit names, 113 Uplay names, the launcher DLLs' own);
-3. runs [the Orbit API test](../tests/ubisoft_orbit_test.c), [Uplay API test](../tests/ubisoft_uplay_test.c) and [local transport test](../tests/ubisoft_osi_test.c) under Wine.
+2. checks that their exports match the `.def` files (24 Orbit names, 115 Uplay names);
+3. runs [the Orbit API test](../tests/ubisoft_orbit_test.c), [Uplay API test](../tests/ubisoft_uplay_test.c), [local transport test](../tests/ubisoft_osi_test.c) and the [computer-name registry tests](../tests/steam_computer_name.c) in 32 and 64 bits under Wine.
 
 The tests cover callback timing, sign-in, the save round trip at an offset, the file header, the list, removal, slot rules and an offline-only call. They also check the real server endpoint, unsupported products/subservices, byte framing at every split, payload bounds, 32 connection/disconnection cycles and teardown, without generating application replies.
+
+The product-list regression checks output clearing and real error completion. The registry tests use only a uniquely created HKCU test subtree; they check initialization, preservation of an active name across a configured rename, invalid configured data and missing keys. They never alter the host's machine-name keys.
 
 The `--ubisoft` / `--register` registry behaviour was checked by hand under the host Wine: set for 33230, removed for another game, a real launcher's value kept, nothing written without the DLLs.
 
@@ -92,5 +103,5 @@ The `--ubisoft` / `--register` registry behaviour was checked by hand under the 
 
 - AC2's first Animus transition and later gameplay. The current physical result remains a white screen after the laboratory.
 - The cleaned production DLL and a package built from the final PR revision on the console. The earlier instrumented candidate establishes only the limited progress described above.
-- Far Cry 3 and Blood Dragon are not installed on the test console. Which DLL they import (a game-shipped `uplay_r1_loader.dll` that loads `<InstallDir>\uplay_r1.dll` is expected) is unconfirmed.
+- FC3 reaching its menu, gameplay and safe teardown after the startup prerequisites. Blood Dragon is not installed on the test console and remains unverified.
 - An Online start from a PS4 Home tile runs one more `steam-open.exe` (`--ubisoft`) through the title's launch requests, as `--prepare-steam-host` does.

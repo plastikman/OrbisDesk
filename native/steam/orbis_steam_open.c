@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "steam_computer_name.h"
 
 /* Wine's MemoryWineLoadUnixLibByName (include/winternl.h), and the pad profile call's parameters
  * (tools/build-xinput-hw.py, struct xinput_profile_params) */
@@ -1033,6 +1034,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR runtime_command
     (void)instance;
     (void)previous;
     (void)show;
+    const LONG computer_name = steam_active_computer_name(HKEY_LOCAL_MACHINE,
+            L"System\\CurrentControlSet\\Control\\ComputerName");
+    if (computer_name)
+        fprintf(stderr, "PWSTEAM active_computer_name failed=%ld\n", computer_name);
     static char command[4096];
     const char *how;
     own_arguments(command, sizeof(command), &how);
